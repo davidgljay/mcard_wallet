@@ -26,6 +26,49 @@
     "plugins": [
       "expo-router",
       [
+        "expo-font",
+        {
+          "ios": {
+            "fonts": [
+              "./assets/fonts/Overpass-Regular.ttf",
+              "./assets/fonts/Overpass-Bold.ttf",
+              "./assets/fonts/OverpassMono-Regular.ttf"
+            ]
+          },
+          "android": {
+            "fonts": [
+              {
+                "fontFamily": "Overpass-Regular",
+                "fontDefinitions": [
+                  {
+                    "path": "./assets/fonts/Overpass-Regular.ttf",
+                    "weight": 400
+                  }
+                ]
+              },
+              {
+                "fontFamily": "Overpass-Bold",
+                "fontDefinitions": [
+                  {
+                    "path": "./assets/fonts/Overpass-Bold.ttf",
+                    "weight": 700
+                  }
+                ]
+              },
+              {
+                "fontFamily": "OverpassMono-Regular",
+                "fontDefinitions": [
+                  {
+                    "path": "./assets/fonts/OverpassMono-Regular.ttf",
+                    "weight": 400
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      [
         "expo-splash-screen",
         {
           "backgroundColor": "#FFFFFF",

@@ -4,13 +4,19 @@
   "type": "module",
   "version": "0.0.0",
   "packageManager": "pnpm@9.15.9",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "typecheck": "pnpm -r --parallel typecheck",
     "lint": "eslint .",
     "lint:selftest": "node tools/lint-selftest.mjs",
-    "test": "pnpm --filter @mcard/core test",
-    "build:web": "pnpm --filter @mcard/my-cards build:web"
+    "test": "pnpm --filter @mcard/core --filter @mcard/ui test",
+    "build:web": "pnpm --filter @mcard/my-cards build:web",
+    "theme:sync": "node tools/sync-theme.mjs",
+    "theme:check": "node tools/sync-theme.mjs --check",
+    "fonts:check": "pnpm --filter @mcard/my-cards fonts:check",
+    "check:font-budget": "node tools/check-font-budget.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",
