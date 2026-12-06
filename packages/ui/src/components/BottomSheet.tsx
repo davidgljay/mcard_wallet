@@ -8,8 +8,6 @@ import { Tap } from "./Tap";
 import { Text } from "./Text";
 import { useReducedMotion } from "./useReducedMotion";
 
-// Layout-only: how dark the scrim gets. There is no scrim token yet (reported as a gap); the cardFade base (black) stands in for the colour.
-const SCRIM_OPACITY = 0.4;
 
 export type BottomSheetProps = {
   visible: boolean;
@@ -55,13 +53,13 @@ export function BottomSheet({ visible, title, body, confirmLabel, onConfirm, can
     return () => clearTimeout(id);
   }, [visible, reduced, progress, tokens.motion.easing, tokens.motion.stackFanMs]);
 
-  const scrimOpacity = useMemo(() => progress.interpolate({ inputRange: [0, 1], outputRange: [0, SCRIM_OPACITY] }), [progress]);
+  const scrimOpacity = useMemo(() => progress.interpolate({ inputRange: [0, 1], outputRange: [0, tokens.scrim.opacity] }), [progress]);
   const translateY = useMemo(() => progress.interpolate({ inputRange: [0, 1], outputRange: [height, 0] }), [progress, height]);
 
   return (
     <Modal transparent visible={visible} animationType="none" onRequestClose={onClose} statusBarTranslucent>
       <View style={{ flex: 1, justifyContent: "flex-end" }}>
-        <Animated.View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, opacity: scrimOpacity, backgroundColor: tokens.cardFade.base }}>
+        <Animated.View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, opacity: scrimOpacity, backgroundColor: tokens.scrim.color }}>
           {/* The scrim: a tap closes. Hidden from assistive tech (Cancel is the accessible way out). */}
           <Tap accessible={false} focusable={false} onPress={onClose} style={{ flex: 1 }} />
         </Animated.View>

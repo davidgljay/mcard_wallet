@@ -195,6 +195,10 @@ export const tokens = {
     "pressedOpacity": 0.75,
     "disabledOpacity": 0.45
   },
+  "scrim": {
+    "color": "#000000",
+    "opacity": 0.4
+  },
   "color": {
     "light": {
       "bg": "#F4F1EA",

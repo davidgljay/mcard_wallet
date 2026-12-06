@@ -117,6 +117,7 @@ describe("background stamps", () => {
       expect(placed.length).toBeLessThanOrEqual(tokens.ephemera.maxStampsPerScreen);
       for (const p of placed) {
         expect(p.visibleRight).toBeGreaterThan(p.visibleLeft);
+        if (p.behindText) continue; // phone layout: checked below and per screen in review
         expect(p.visibleLeft).toBeGreaterThanOrEqual(0);
         expect(p.visibleRight).toBeLessThanOrEqual(w);
         // Disjoint from the content column, with the clearance to spare.
@@ -125,10 +126,20 @@ describe("background stamps", () => {
       }
     });
   }
-  it("shows both stamps whole-ish on wide screens and none on phones", () => {
+  it("keeps stamps clear of the column on wide screens", () => {
     const wide = stampPlacement(1440, 800, 440, 1000);
     expect(wide).toHaveLength(2);
-    expect(stampPlacement(375, 800, 16, 359)).toHaveLength(0);
+    expect(wide.every((p) => !p.behindText)).toBe(true);
+  });
+  it("on phones runs both stamps off opposite edges, less than half showing, marked behindText", () => {
+    const phone = stampPlacement(375, 800, 16, 359);
+    expect(phone).toHaveLength(2);
+    const [a, b] = phone;
+    expect(phone.every((p) => p.behindText)).toBe(true);
+    expect(a!.visibleRight).toBe(375); // first runs off the right edge
+    expect(b!.visibleLeft).toBe(0); // second runs off the left edge
+    for (const p of phone) expect(p.visibleRight - p.visibleLeft).toBeLessThan(375 / 2);
+    expect(a!.top).toBeLessThan(b!.top); // on a diagonal
   });
   it("tilts the two stamps in opposite directions", () => {
     const [a, b] = stampPlacement(1440, 800, 440, 1000);
