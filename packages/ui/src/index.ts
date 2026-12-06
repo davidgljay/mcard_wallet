@@ -16,6 +16,7 @@ export { Button } from "./components/Button";
 export type { ButtonProps, ButtonKind } from "./components/Button";
 export { CardFace, cardAccessibleLabel } from "./components/CardFace";
 export type { CardFaceProps, CardFaceKind, CardStatus } from "./components/CardFace";
+export { cardFaceStatus, granterForCard } from "./components/cardMapping";
 export { cardGeometry, cardTitleSize } from "./components/cardGeometry";
 export type { CardGeometry } from "./components/cardGeometry";
 export { CardStack } from "./components/CardStack";

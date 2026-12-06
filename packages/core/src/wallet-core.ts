@@ -128,6 +128,8 @@ export interface ServiceView {
 export type ServicesResult =
   | { readonly status: "ok"; readonly services: readonly ServiceView[] }
   | { readonly status: "none" }
+  /** The holder has no card with this id (a stale link or a card that was removed from this device). */
+  | { readonly status: "not-found" }
   | { readonly status: "could-not-load" };
 
 /** One link in "How we know this card is real". `ui` writes the sentence from these facts. */
@@ -388,6 +390,8 @@ export type ApproveLoginResult =
 /** The wallet-initiated start: the address the shell must open in the browser (a new tab on web). */
 export type StartServiceLoginResult =
   | { readonly status: "ok"; readonly openUrl: string }
+  /** The card or the site is not one the holder has. */
+  | { readonly status: "not-found" }
   | { readonly status: "unavailable" };
 
 // ---------------------------------------------------------------------------
@@ -485,6 +489,8 @@ export type BeginRecoveryResult =
 export type FinishRecoveryResult =
   | { readonly status: "recovered"; readonly cards: readonly CardView[] }
   | { readonly status: "too-early"; readonly retryAfterSeconds: number }
+  /** No recovery has been started on this device. */
+  | { readonly status: "no-recovery" }
   | { readonly status: "cancelled" }
   | { readonly status: "failed"; readonly retryable: boolean };
 
