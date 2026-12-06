@@ -1,1 +1,1 @@
-export type { WalletCore } from "./wallet-core";
+export type * from "./wallet-core";
