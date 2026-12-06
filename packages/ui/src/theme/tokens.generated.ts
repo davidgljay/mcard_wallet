@@ -78,7 +78,9 @@ export const tokens = {
     "siteTile": 52
   },
   "border": {
-    "hairline": 1
+    "hairline": 1,
+    "focus": 3,
+    "focusOffset": 2
   },
   "motion": {
     "stackFanMs": 200,
@@ -101,7 +103,8 @@ export const tokens = {
       ]
     ],
     "minBehindText": 0.6,
-    "appliesTo": "image faces only"
+    "appliesTo": "image faces only",
+    "base": "#000000"
   },
   "granter": [
     {
@@ -183,6 +186,10 @@ export const tokens = {
     "sectionGap": 24,
     "maxContent": 560,
     "pinPrimaryOnMobile": true
+  },
+  "ephemera": {
+    "visibility": 0.3,
+    "maxStampsPerScreen": 2
   },
   "color": {
     "light": {
