@@ -78,7 +78,9 @@ export const tokens = {
     "siteTile": 52
   },
   "border": {
-    "hairline": 1
+    "hairline": 1,
+    "focus": 3,
+    "focusOffset": 2
   },
   "motion": {
     "stackFanMs": 200,
@@ -101,7 +103,8 @@ export const tokens = {
       ]
     ],
     "minBehindText": 0.6,
-    "appliesTo": "image faces only"
+    "appliesTo": "image faces only",
+    "base": "#000000"
   },
   "granter": [
     {
@@ -176,13 +179,25 @@ export const tokens = {
     "logoInk": "#2A2A2A",
     "chipPadY": 2,
     "chipPadX": 10,
-    "stackPeek": 0.16
+    "stackPeek": 0.25
   },
   "layout": {
     "pageMargin": 16,
     "sectionGap": 24,
     "maxContent": 560,
     "pinPrimaryOnMobile": true
+  },
+  "ephemera": {
+    "visibility": 0.3,
+    "maxStampsPerScreen": 2
+  },
+  "state": {
+    "pressedOpacity": 0.75,
+    "disabledOpacity": 0.45
+  },
+  "scrim": {
+    "color": "#000000",
+    "opacity": 0.4
   },
   "color": {
     "light": {
