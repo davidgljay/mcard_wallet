@@ -1,0 +1,103 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4 # version comes from "packageManager" in package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - name: Layer rules still bite (fixtures must fail)
+        run: pnpm lint:selftest
+      - name: Core tests (Node)
+        run: pnpm test
+      - run: pnpm build:web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: my-cards-web
+          path: apps/my-cards/dist
+          retention-days: 7
+
+  # Native dev builds on every PR: iOS simulator and Android emulator. Fire and forget; results show in EAS.
+  # Skipped for fork PRs, which cannot read secrets.
+  eas-pr:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+      - run: pnpm install --frozen-lockfile
+      - name: EAS build, iOS simulator
+        working-directory: apps/my-cards
+        run: eas build --platform ios --profile simulator --non-interactive --no-wait
+      - name: EAS build, Android emulator
+        working-directory: apps/my-cards
+        run: eas build --platform android --profile emulator --non-interactive --no-wait
+
+  # Internal-distribution device builds from main.
+  eas-main:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+      - run: pnpm install --frozen-lockfile
+      - name: EAS build, iOS device
+        working-directory: apps/my-cards
+        run: eas build --platform ios --profile device --non-interactive --no-wait
+      - name: EAS build, Android device
+        working-directory: apps/my-cards
+        run: eas build --platform android --profile device --non-interactive --no-wait
+
+  # Web preview on Cloudflare Pages project `my-cards-dev`: a branch deploy per PR, production branch is main.
+  # The custom domain my-dev.membershipcard.io is attached to that Pages project by David (dashboard, not CI).
+  web-preview:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: my-cards-web
+          path: dist
+      - uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: pages deploy dist --project-name=my-cards-dev --branch=${{ github.head_ref || github.ref_name }}
