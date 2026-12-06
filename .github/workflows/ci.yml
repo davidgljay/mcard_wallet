@@ -27,9 +27,15 @@ jobs:
       - run: pnpm lint
       - name: Layer rules still bite (fixtures must fail)
         run: pnpm lint:selftest
-      - name: Core tests (Node)
+      - name: Theme matches tokens.json at the pinned commit
+        run: pnpm theme:check
+      - name: Committed font files match the npm font packages
+        run: pnpm fonts:check
+      - name: Core and ui tests (Node)
         run: pnpm test
       - run: pnpm build:web
+      - name: Web font budget (first-load fonts within tokens.font.budgetKB)
+        run: pnpm check:font-budget
       - uses: actions/upload-artifact@v4
         with:
           name: my-cards-web
