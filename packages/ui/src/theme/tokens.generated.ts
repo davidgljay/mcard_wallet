@@ -179,7 +179,7 @@ export const tokens = {
     "logoInk": "#2A2A2A",
     "chipPadY": 2,
     "chipPadX": 10,
-    "stackPeek": 0.16
+    "stackPeek": 0.25
   },
   "layout": {
     "pageMargin": 16,
@@ -190,6 +190,10 @@ export const tokens = {
   "ephemera": {
     "visibility": 0.3,
     "maxStampsPerScreen": 2
+  },
+  "state": {
+    "pressedOpacity": 0.75,
+    "disabledOpacity": 0.45
   },
   "color": {
     "light": {

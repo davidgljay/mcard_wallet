@@ -14,7 +14,9 @@
   "peerDependencies": {
     "react": "*",
     "react-native": "*",
-    "react-native-web": "*"
+    "react-native-web": "*",
+    "react-native-svg": "*",
+    "react-native-safe-area-context": "*"
   },
   "peerDependenciesMeta": {
     "react-native-web": {
@@ -25,6 +27,11 @@
     "@types/react": "~19.3.0",
     "react": "19.3.0",
     "react-native": "0.88.1",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-svg": "15.16.0",
     "vitest": "^3.0.0"
+  },
+  "dependencies": {
+    "phosphor-react-native": "^3.0.6"
   }
 }
