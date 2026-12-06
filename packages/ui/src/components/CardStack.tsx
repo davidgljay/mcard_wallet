@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { Animated, Easing, View } from "react-native";
 import { useTheme } from "../theme/ThemeProvider";
 import { CardFace, type CardFaceProps } from "./CardFace";
-import { cardGeometry, parseCubicBezier } from "./cardGeometry";
+import { cardGeometry, cardTextStrip, parseCubicBezier } from "./cardGeometry";
 import { stackOffsets } from "./stackOffsets";
 import { useReducedMotion } from "./useReducedMotion";
 
@@ -15,14 +15,15 @@ export type CardStackProps = {
 };
 
 /**
- * My Cards (guide section 4). Cards overlap from the top; each back card keeps a strip of `card.stackPeek` of its height.
+ * My Cards (guide section 4). Cards overlap from the top; each back card keeps a strip of `card.stackPeek` of its height,
+ * or more if needed so its name and type line are fully visible (`cardTextStrip`).
  * Front card = the LAST in `cards` (as in the prototype): it sits on top, is shown in full, and is the only one with a status chip.
  * The stack fans out on mount over `motion.stackFanMs`; with reduce-motion on it simply appears.
  */
 export function CardStack({ cards, width, onPress }: CardStackProps) {
   const { tokens } = useTheme();
   const g = cardGeometry(width);
-  const layout = useMemo(() => stackOffsets(cards.length, g.height, tokens.card.stackPeek), [cards.length, g.height, tokens.card.stackPeek]);
+  const layout = useMemo(() => stackOffsets(cards.length, g.height, tokens.card.stackPeek, cardTextStrip(width)), [cards.length, g.height, tokens.card.stackPeek, width]);
   const reduced = useReducedMotion();
   const progress = useRef(new Animated.Value(0)).current;
 

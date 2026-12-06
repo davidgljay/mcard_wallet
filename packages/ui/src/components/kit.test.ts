@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
 import { cardRadius, tokens } from "../theme/tokens.generated";
 import { blend, contrastRatio } from "./contrast";
-import { cardGeometry, cardTitleSize, fadeGradient, parseCubicBezier, REFERENCE_CARD_WIDTH } from "./cardGeometry";
+import { cardGeometry, cardTextStrip, cardTitleSize, fadeGradient, parseCubicBezier, REFERENCE_CARD_WIDTH } from "./cardGeometry";
 import { stackOffsets } from "./stackOffsets";
 import { FORBIDDEN_STAMP_WORDS, limitStamps, stampPlacement, stampWords, type StampSpec } from "./stampSpec";
 
@@ -70,6 +70,20 @@ describe("stackOffsets", () => {
   it("makes every back-card strip a tap target at the 284 px card width", () => {
     const { strip } = stackOffsets(4, cardGeometry(284).height, tokens.card.stackPeek);
     expect(strip).toBeGreaterThanOrEqual(tokens.size.target);
+  });
+  for (const w of [200, 240, 284, 320, 343, 400]) {
+    it(`shows each back card's full name and type line at ${w} px wide`, () => {
+      const g = cardGeometry(w);
+      const { strip } = stackOffsets(4, g.height, tokens.card.stackPeek, cardTextStrip(w));
+      const textBottom = g.inset + Math.round(cardTitleSize(w) * tokens.type.h3.line) + Math.round(tokens.type.meta.size * tokens.type.meta.line);
+      expect(strip).toBeGreaterThanOrEqual(textBottom + tokens.space[2]);
+      expect(strip).toBeGreaterThanOrEqual(g.logo + g.inset);
+      expect(strip).toBeLessThan(g.height);
+    });
+  }
+  it("uses the token peek when it is already taller than the text", () => {
+    expect(stackOffsets(3, 1000, 0.25, 50).strip).toBe(250);
+    expect(stackOffsets(3, 100, 0.25, 50).strip).toBe(50);
   });
   it("keeps the strip under the card height for the token peek", () => {
     expect(tokens.card.stackPeek).toBeGreaterThan(0);

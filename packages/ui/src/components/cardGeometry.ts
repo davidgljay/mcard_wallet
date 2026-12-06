@@ -54,3 +54,15 @@ export function hexToRgb(hex: string): { r: number; g: number; b: number } {
   if (!m) throw new Error(`Not a 6-digit hex colour: ${hex}`);
   return { r: parseInt(m[1]!, 16), g: parseInt(m[2]!, 16), b: parseInt(m[3]!, 16) };
 }
+
+/**
+ * Height of a card's top text block (inset + logo or name and type line, whichever is taller) plus a small gap.
+ * The My Cards stack uses it as the minimum strip, so every back card's name and type line stay fully visible
+ * (David, 2026-12-06).
+ */
+export function cardTextStrip(width: number): number {
+  const g = cardGeometry(width);
+  const title = Math.round(cardTitleSize(width) * tokens.type.h3.line);
+  const meta = Math.round(tokens.type.meta.size * tokens.type.meta.line);
+  return Math.ceil(g.inset + Math.max(g.logo, title + meta) + tokens.space[2]);
+}
