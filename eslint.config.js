@@ -80,7 +80,8 @@ const coreForbiddenImports = [
 ].map((p) => ({ group: [p], message: "packages/core must stay plain TypeScript: no React, React Native, DOM or Expo imports." }));
 
 export default tseslint.config(
-  { ignores: ["**/node_modules/**", "**/dist/**", "**/.expo/**", `${fx}/**`] },
+  // spikes/ holds throwaway experiments (step 0.1) outside the pnpm workspace; they don't ship and don't follow the layer rules.
+  { ignores: ["**/node_modules/**", "**/dist/**", "**/.expo/**", `${fx}/**`, "spikes/**"] },
 
   js.configs.recommended,
   ...tseslint.configs.recommended,
