@@ -11,12 +11,14 @@
     "typecheck": "pnpm -r --parallel typecheck",
     "lint": "eslint .",
     "lint:selftest": "node tools/lint-selftest.mjs",
-    "test": "pnpm --filter @mcard/core --filter @mcard/ui test",
+    "test": "pnpm --filter @mcard/core --filter @mcard/ui --filter @mcard/adapters test && node --test tools/csp/csp.test.mjs",
     "build:web": "pnpm --filter @mcard/my-cards build:web",
     "theme:sync": "node tools/sync-theme.mjs",
     "theme:check": "node tools/sync-theme.mjs --check",
     "fonts:check": "pnpm --filter @mcard/my-cards fonts:check",
-    "check:font-budget": "node tools/check-font-budget.mjs"
+    "check:font-budget": "node tools/check-font-budget.mjs",
+    "check:csp": "node tools/csp/check-csp.mjs",
+    "check:csp:browser": "node tools/csp/check-csp.mjs --require-browser"
   },
   "devDependencies": {
     "@eslint/js": "^9.0.0",

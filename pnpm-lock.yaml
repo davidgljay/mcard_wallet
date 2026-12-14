@@ -99,6 +99,10 @@ importers:
       '@mcard/core':
         specifier: workspace:*
         version: link:../core
+    devDependencies:
+      vitest:
+        specifier: 3.2.7
+        version: 3.2.7(@types/node@26.6.11)(lightningcss@1.33.0)(terser@5.51.4)
 
   packages/core:
     devDependencies:
