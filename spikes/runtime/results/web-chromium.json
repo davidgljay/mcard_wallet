@@ -1,0 +1,218 @@
+{
+  "startedAt": "2026-12-14T16:09:59.378Z",
+  "steps": [
+    {
+      "name": "env (origin A)",
+      "pass": true,
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.88 Safari/537.36",
+      "secureContext": true,
+      "hasWebAuthn": true,
+      "hasSubtleCrypto": true,
+      "csprngWorks": true,
+      "indexedDB": true,
+      "isUVPAA": true,
+      "clientCapabilities": {
+        "conditionalCreate": true,
+        "conditionalGet": true,
+        "extension:appid": true,
+        "extension:appidExclude": true,
+        "extension:cmtgKey": false,
+        "extension:credBlob": true,
+        "extension:credProps": true,
+        "extension:credentialProtectionPolicy": true,
+        "extension:crossDeviceFallbackUrl": false,
+        "extension:enforceCredentialProtectionPolicy": true,
+        "extension:getCredBlob": true,
+        "extension:hmacCreateSecret": true,
+        "extension:largeBlob": true,
+        "extension:minPinLength": true,
+        "extension:payment": false,
+        "extension:prf": true,
+        "hybridTransport": false,
+        "immediateGet": true,
+        "passkeyPlatformAuthenticator": true,
+        "relatedOrigins": true,
+        "signalAllAcceptedCredentials": true,
+        "signalCurrentUserDetails": true,
+        "signalUnknownCredential": true,
+        "userVerifyingPlatformAuthenticator": true
+      },
+      "config": {
+        "WS": "http://localhost:8099/ws",
+        "RELAY": "http://localhost:8099/relay",
+        "RP_ID": "localhost",
+        "transport": "bypass",
+        "origin": "http://localhost:8099"
+      }
+    },
+    {
+      "name": "ML-DSA-44 bench (browser main thread)",
+      "pass": true,
+      "n": 7,
+      "unit": "ms",
+      "keygen": {
+        "median": 1,
+        "min": 0.8,
+        "max": 1.4
+      },
+      "sign": {
+        "median": 3.7,
+        "min": 1.5,
+        "max": 12.2
+      },
+      "verify": {
+        "median": 1.1,
+        "min": 1,
+        "max": 3
+      }
+    },
+    {
+      "name": "setupWallet + primary-key checks (origin A)",
+      "pass": true,
+      "ms": 166.2,
+      "cardHash": "8d37381508120369465cd602e42fad00a8513c54e754eef526afb551648923c7",
+      "primaryPublicKeyB64": "FlXSlOF22O91d0K8VCQT6H_MoJAXaUH-vLJSj4Rc3sQFnrJOQgaq4ERJ5Jt_rciGeaP5sL0GA6hO3SKRmRh7v6q2C2kHqRbMdYRynqi7CTnAyZum55CqJ7f1lZEU7bLbdKWjJPigvShmrj46YTBZJhLdMjpyZdr-JK-GuP1EiCl_GbMjiG6hLIDw75hybN_1JkBvVWCy6XMiOxrpRaAo-wvf_-K1clSAByAVg9xzuUNX021bxp_Mvj0IQ5E1mQWFYsusMcrUnkU5jxdtsJ_oA-eBYMsIuHKwMBOnbfAhgt-JVl4qT5LQNx9JiQcKU-jdlw3oIhPQokEeqWC1d2PsxD4_ozN5TsOBF14ZtNr_iJyXC_TRrvXYj2EsChtbHUGzuuEtT_4xBqFpxkbJWUq2jWwuNyXmjmEoBCqOPxLA991sXRV6Hi6ble_pqrR0IiQC0bKqUdF1kMeu1c-3vrGVLN8b8gD0bITg-glxtPvvAa8C65yhT1hqBzLiRh2NhkKg6PWh0Rx1iWSgHX0anRXu4e-8cbRsZCGvMAYowAWhyIkqLb6AfsRJKJU_Bnnj4AUjNBx3Y9U4H_onNGJHiOlrVg8JxbSli8KgWXb36lFibIjm69o8lNS1P92Z8gaTRqeGj2DEB4kT24_asV3xsMWu_CATCSvwYiUSMi5TSYorRtvR673HtyP9kPE94MIhegHlgNCindc3Kw4UNqAlzlcjBqOtDFwhS4QtplU5aj6VP9m1lbAawyau7s4wY7HujAbzq9VF7hWX8jEK75CoG4VtyFPXXa5ttNWb4ZwTRPsY_1St9oSfQ54-OlK2haXW_NtpfrwWptCK-Mw7ILVnh0dHybdTHffMRW9eYHgO2qrbXPlZVg3bwUIocDFaZsuZAJkBBD1DFnQCqHunuXrqMax4QENQU9DIsgHRnD6JZzYBLMR8RIzB1kIPCkLT-zli0zSpfCLNjsBqZnPKMKf44IST1AUR0ouRRixYOsq81Hu9e1Q_KB8JMrOF0T96x9t4Cae3tF4JjlOeuSLLJvpa5bGqxfu853j7SInG_PjSsGYDLKQUxSxGO9rmP-6WGocBCjTZZNnCUzN8_FaFUeBTaEUaG24gekPq_JZgx7L6SjIdZkUZpmK94AIyvm6d0Q563z_WAeja5OX1CiJRSCuj2KV4qfjXtd4QOtKLkAZar_RcRTqphdfCJTPOXJHLl3Wl0jgOZ7ATWFJ6yGtUjDwAxQPUXlWAdOkctG1l3vSrsIJPKA_LRw-29_87MQh_lU2klX379bFT8lNtpS6HphLO0pWiqcY-HMl00kuCz51KfsA6x2vqVSP23Dw7_rYG-1mrzAO4XVIZB5Inv6Y6TzidlDkRMGtgXibPIITUBZ4AEwR9CV8pfYDpCeflpJ6s3puXsOqxEFhS7z45-cK4j7rjpbEdQTKTYN3tn9c0Mw9bG2fcNv1jgC0xHG6Y0Ql85MsF0SMPizZj2l1oM0e4_nO9QsiWOa5-r4UuPZYTDecboLJSjucGu8_SQ8nY7IvmfCROuGwYT_T4H2hM99OMiBEdot34V8-S1UubBL3QV5fSECFTqlufvYN6Haoi6ORKsnrhbYf0HRy6ZLGaTi663WxOrFSOjyGT9WNvbrggqeGrh3QVKVieJIQOKTULFDUI2p40bKZu3Jo53RXwCIhrF0DvUEdGjNj3bXhtGk_slJxy70PFz7tNdT8iwyKCx8ahR_GFPoLxsAd8PLv258OXcLcmAtb6yQ",
+      "keyringId": "1e97956f80a664d7340276d4b7712a7b42df46346c3c82a54551049e2eb841ee",
+      "backupId": "16a46262-dcd8-4fb9-9d40-e7afda318f2c",
+      "passkeyCredentialIdB64": "GImUo-7PbQignCj0Bof2MBiG6KBlIOBLUnbod3JmWUE",
+      "subCardSignMs": 3.5,
+      "checks": {
+        "cardHashIsKeccakOfPrimaryPublicKey": true,
+        "subCardRegistered": true,
+        "subCardHolderIsPrimary": true,
+        "hasSyncedPasskeyBackup": true,
+        "sessionTokenPresent": true,
+        "subCardSignVerifies": true
+      }
+    },
+    {
+      "name": "env (origin B, fresh storage)",
+      "pass": true,
+      "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/158.0.8127.88 Safari/537.36",
+      "secureContext": true,
+      "hasWebAuthn": true,
+      "hasSubtleCrypto": true,
+      "csprngWorks": true,
+      "indexedDB": true,
+      "isUVPAA": true,
+      "clientCapabilities": {
+        "conditionalCreate": true,
+        "conditionalGet": true,
+        "extension:appid": true,
+        "extension:appidExclude": true,
+        "extension:cmtgKey": false,
+        "extension:credBlob": true,
+        "extension:credProps": true,
+        "extension:credentialProtectionPolicy": true,
+        "extension:crossDeviceFallbackUrl": false,
+        "extension:enforceCredentialProtectionPolicy": true,
+        "extension:getCredBlob": true,
+        "extension:hmacCreateSecret": true,
+        "extension:largeBlob": true,
+        "extension:minPinLength": true,
+        "extension:payment": false,
+        "extension:prf": true,
+        "hybridTransport": false,
+        "immediateGet": true,
+        "passkeyPlatformAuthenticator": true,
+        "relatedOrigins": true,
+        "signalAllAcceptedCredentials": true,
+        "signalCurrentUserDetails": true,
+        "signalUnknownCredential": true,
+        "userVerifyingPlatformAuthenticator": true
+      },
+      "config": {
+        "WS": "http://localhost:8098/ws",
+        "RELAY": "http://localhost:8098/relay",
+        "RP_ID": "localhost",
+        "transport": "bypass",
+        "origin": "http://localhost:8098"
+      }
+    },
+    {
+      "name": "credential inventory",
+      "pass": true,
+      "credentials": [
+        {
+          "uhLen": 16,
+          "resident": true,
+          "backupEligible": false,
+          "backupState": false
+        },
+        {
+          "uhLen": 49,
+          "resident": true,
+          "backupEligible": false,
+          "backupState": false
+        }
+      ]
+    },
+    {
+      "name": "recovery start on new device: user handle discovery + initiateRecovery",
+      "pass": true,
+      "ms": 40.8,
+      "userHandleDiscovered": true,
+      "cardHash": "8d37381508120369465cd602e42fad00a8513c54e754eef526afb551648923c7",
+      "backupId": "16a46262-dcd8-4fb9-9d40-e7afda318f2c",
+      "recoveryId": "2d2f3930-eed9-44df-aa8a-77be74261136",
+      "expiresAt": "2026-12-17T16:09:59.922Z"
+    },
+    {
+      "name": "early approval from original device (openTransferWindow + approveRecovery)",
+      "pass": true,
+      "openTransferWindowMs": 1091.5,
+      "approveMs": 265,
+      "ok": true
+    },
+    {
+      "name": "release + recoverWallet on new device; primary key re-derived and equal",
+      "pass": true,
+      "ok": true,
+      "ms": 160.4,
+      "keyringId": "1e97956f80a664d7340276d4b7712a7b42df46346c3c82a54551049e2eb841ee",
+      "checks": {
+        "cardHashMatches": true,
+        "primaryPublicKeyMatchesOriginal": true,
+        "cardHashIsKeccakOfRecoveredKey": true,
+        "subCardRegistered": true,
+        "completion": "device_added"
+      }
+    },
+    {
+      "name": "passkey login + Settings > Devices on new device",
+      "pass": true,
+      "loginMs": 24.4,
+      "devices": [
+        {
+          "description": "",
+          "status": "active",
+          "isCurrent": false,
+          "addedViaTransfer": false
+        },
+        {
+          "description": "Spike second device",
+          "status": "active",
+          "isCurrent": true,
+          "addedViaTransfer": false
+        }
+      ]
+    },
+    {
+      "name": "negative: authenticator without PRF makes setupWallet fail loudly",
+      "pass": true,
+      "message": "setupWallet: device-bound passkey registration did not return a PRF output; device_passkey_output cannot be derived securely (see CP-1 security review)."
+    }
+  ],
+  "browser": "chromium 158.0.8127.88",
+  "virtualAuthenticator": {
+    "protocol": "ctap2",
+    "ctap2Version": "ctap2_1",
+    "transport": "internal",
+    "hasResidentKey": true,
+    "hasUserVerification": true,
+    "isUserVerified": true,
+    "hasPrf": true,
+    "automaticPresenceSimulation": true
+  },
+  "finishedAt": "2026-12-14T16:10:01.834Z"
+}

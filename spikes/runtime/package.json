@@ -1,0 +1,36 @@
+{
+  "name": "@mcard/runtime-spike",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Step 0.1 throwaway: passkey and runtime spike (web half). NOT part of the pnpm workspace; install with npm.",
+  "main": "index.js",
+  "scripts": {
+    "sdk:pack": "bash scripts/build-sdk-tarballs.sh",
+    "build:web": "expo export -p web --output-dir dist",
+    "serve": "node scripts/serve.mjs",
+    "test:web": "node scripts/run-playwright.mjs"
+  },
+  "dependencies": {
+    "@expo/metro-runtime": "~58.0.0",
+    "@membership-card-protocol/app-sdk": "file:./vendor/membership-card-protocol-app-sdk-0.0.1.tgz",
+    "@membership-card-protocol/sdk-providers-web": "file:./vendor/membership-card-protocol-sdk-providers-web-0.0.1.tgz",
+    "@membership-card-protocol/wallet-sdk": "file:./vendor/membership-card-protocol-wallet-sdk-0.0.1.tgz",
+    "buffer": "^6.0.3",
+    "expo": "~58.1.1",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-native": "0.88.1",
+    "react-native-web": "~0.21.4"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "playwright": "1.63.0",
+    "typescript": "~5.9.2"
+  },
+  "overrides": {
+    "@membership-card-protocol/app-sdk": "file:./vendor/membership-card-protocol-app-sdk-0.0.1.tgz",
+    "@membership-card-protocol/verifier": "file:./vendor/membership-card-protocol-verifier-0.1.0.tgz",
+    "@membership-card-protocol/verifier-ipfs-provider": "file:./vendor/membership-card-protocol-verifier-ipfs-provider-0.1.0.tgz",
+    "@membership-card-protocol/sdk-providers-web": "file:./vendor/membership-card-protocol-sdk-providers-web-0.0.1.tgz"
+  }
+}
