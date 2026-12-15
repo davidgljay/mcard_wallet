@@ -1,0 +1,1 @@
+{ "expo": { "name": "mcard-runtime-spike", "slug": "mcard-runtime-spike", "version": "0.0.0", "platforms": ["web"], "web": { "bundler": "metro", "output": "single" } } }
