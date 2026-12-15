@@ -7,7 +7,7 @@ function ThemedStack() {
   return (
     <>
       <StatusBar style={mode === "dark" ? "light" : "dark"} />
-      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: color.bg } }} />
+      <Stack screenOptions={{ headerShown: false, gestureEnabled: true, contentStyle: { backgroundColor: color.bg } }} />
     </>
   );
 }
