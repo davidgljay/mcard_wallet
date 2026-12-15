@@ -89,7 +89,7 @@ export default tseslint.config(
 
   // Node-side config and tooling files.
   {
-    files: ["*.config.{js,cjs,mjs}", "apps/*/*.config.{js,cjs,mjs}", "tools/**/*.mjs"],
+    files: ["*.config.{js,cjs,mjs}", "apps/*/*.config.{js,cjs,mjs}", "apps/*/scripts/**/*.mjs", "tools/**/*.mjs"],
     languageOptions: { globals: { ...globals.node } },
     rules: { "@typescript-eslint/no-require-imports": "off" },
   },
@@ -119,7 +119,13 @@ export default tseslint.config(
   {
     files: UI,
     rules: {
-      "no-restricted-imports": [ERR, { paths: [platformImport], patterns: [...sdkPatterns, adaptersPattern, suffixPattern] }],
+      "no-restricted-imports": [
+        ERR,
+        {
+          paths: [platformImport, { name: "@mcard/core/mock", message: "ui may import types from @mcard/core, never the mock. Only the app shell creates a MockCore." }],
+          patterns: [...sdkPatterns, adaptersPattern, suffixPattern, { group: ["@mcard/core/mock/*", "**/core/src/mock", "**/core/src/mock/*"], message: "ui must not import the mock core. Only the app shell creates a MockCore." }],
+        },
+      ],
       "no-restricted-syntax": [ERR, ...platformSyntax],
     },
   },
