@@ -14,6 +14,9 @@ import {
   findRecoveryIdsWithPasskey,
   listDevices,
   passkeyLogin,
+  parseLoginHandoff,
+  fetchAndValidateLoginRequest,
+  fetchLoginServiceMetadata,
 } from '@membership-card-protocol/wallet-sdk';
 import {
   HpkeObliviousProtocolTransport,
@@ -304,6 +307,31 @@ export const spike = {
     const t = await timed(() => passkeyLogin({ transport, passkeyProvider: passkeys, cardHash, storageProvider: storage }));
     const devices = await listDevices({ transport, cardHash, sessionToken: t.value.sessionToken });
     return { loginMs: t.ms, devices: devices.map((d) => ({ description: d.description, status: d.status, isCurrent: d.isCurrent, addedViaTransfer: d.addedViaTransfer })) };
+  },
+
+  /**
+   * Card login against a local test site (card_login.md steps 10-16 and
+   * §Service Discovery), with both site fetches through oblivious fetch
+   * (wallet.md §7.9 GET /fetch, approved 2026-12-15): the page never contacts
+   * the site, only the relay. `routerUrl` is the wallet handler URL the login
+   * router would open (`…#request_uri=…`). Server-card chain checks are out of
+   * scope (a stub verifier accepts the server card): this step tests the
+   * network path, the request signature and the metadata signature.
+   */
+  async cardLogin(routerUrl: string, siteOrigin: string) {
+    const transport = makeTransport();
+    const verifier = {
+      verifyServerCard: async () => ({ valid: true, server_card: '', login_service_card: '', login_service_card_pubkey: '', domain: new URL(siteOrigin).hostname, login_service: {}, warnings: [] }),
+    } as unknown as CardVerifier;
+    const handoff = parseLoginHandoff({ url: routerUrl });
+    if ('error' in handoff) return { ok: false, error: handoff.error };
+    const t = await timed(() => fetchAndValidateLoginRequest({ handoff, verifier, transport }));
+    const d = await timed(() => fetchLoginServiceMetadata({ origin: siteOrigin, verifier, transport }));
+    const v = t.value;
+    say(`cardLogin: request ${v.valid ? 'valid' : `${v.code} ${v.reason}`} in ${t.ms} ms; metadata ${d.value ? 'valid' : 'unavailable'} in ${d.ms} ms`);
+    return v.valid
+      ? { ok: true, requestMs: t.ms, discoveryMs: d.ms, origin: v.origin, statement: v.request.statement, metadataValid: d.value !== null, metadataName: d.value?.metadata.name ?? null }
+      : { ok: false, requestMs: t.ms, discoveryMs: d.ms, code: v.code, reason: v.reason, metadataValid: d.value !== null };
   },
 
   log: () => log,

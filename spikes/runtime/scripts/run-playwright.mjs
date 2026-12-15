@@ -37,6 +37,8 @@ const WS_A = process.env.WS_A ?? 'http://localhost:3002';
 const WS_B = process.env.WS_B ?? 'http://localhost:3003';
 const RELAY_A = process.env.RELAY_A ?? 'http://localhost:4001';
 const RELAY_B = process.env.RELAY_B ?? 'http://localhost:4002';
+// Card login step (OHTTP only): a local https test site (scripts/login-site.mjs). Empty to skip.
+const LOGIN_SITE = process.env.LOGIN_SITE ?? 'https://login.spike.test';
 const BAD_ORIGIN = process.env.BAD_ORIGIN ?? 'http://127.0.0.1:8099'; // same server as A, an origin the relay does not allow
 async function pageUrl(origin, ws, relay) {
   if (!OHTTP) return origin;
@@ -136,6 +138,41 @@ if (setup) {
     return { pass: /PRF/i.test(r), message: r };
   });
   await ctx2.close();
+}
+if (OHTTP && LOGIN_SITE) {
+  // Card login against the local test site, both site fetches through
+  // oblivious fetch (wallet.md §7.9 GET /fetch). Origin A's wallet service
+  // runs with FETCH_ALLOW_PRIVATE_FOR_TESTS=1 (the site is on loopback);
+  // origin B's does not, so there the gateway must refuse the same fetch.
+  const siteHost = new URL(LOGIN_SITE).host;
+  const routerUrl = (origin) => `${origin}/login#request_uri=${encodeURIComponent(`${LOGIN_SITE}/login/r/${crypto.randomUUID()}`)}`;
+  const statsBefore = await (await fetch(`${LOGIN_SITE}/stats`)).json();
+  await page.goto(urlA);
+  const from = requests.length;
+  await step('card login via oblivious fetch (origin A): request_uri + /.well-known/membership-login', async () => {
+    const d = await call('cardLogin', routerUrl(A), LOGIN_SITE);
+    d.pass = d.ok === true && d.metadataValid === true;
+    return d;
+  });
+  const during = requests.slice(from).filter((r) => r.type !== 'document' && !r.url.startsWith(A));
+  const statsAfter = await (await fetch(`${LOGIN_SITE}/stats`)).json();
+  const host = (u) => new URL(u).origin;
+  const allowedKeyConfig = (r) => PIN_MODE !== 'use' && r.method === 'GET' && r.url === `${WS_A}/ohttp/key-config`;
+  record('card login network: the page talks only to the relay (plus key-config if unpinned); the site is fetched by the gateway', 
+    during.every((r) => (host(r.url) === host(RELAY_A) && r.method === 'POST') || allowedKeyConfig(r)) &&
+      !requests.some((r) => new URL(r.url).host === siteHost) &&
+      statsAfter.requests - statsBefore.requests === 1 && statsAfter.wellKnown - statsBefore.wellKnown === 1,
+    {
+      pageRequests: during.map((r) => `${r.method} ${new URL(r.url).host}${new URL(r.url).pathname}`),
+      pageRequestsToSite: requests.filter((r) => new URL(r.url).host === siteHost).length,
+      siteSaw: { requestUri: statsAfter.requests - statsBefore.requests, wellKnown: statsAfter.wellKnown - statsBefore.wellKnown, userAgents: Object.keys(statsAfter.byUserAgent) },
+    });
+  await page.goto(urlB);
+  await step('negative: without the test flag the gateway refuses the loopback site (origin B) -> LOGIN_REQUEST_UNAVAILABLE / FETCH_REFUSED_ADDRESS', async () => {
+    const d = await call('cardLogin', routerUrl(B), LOGIN_SITE);
+    d.pass = d.ok === false && d.code === 'LOGIN_REQUEST_UNAVAILABLE' && d.reason === 'FETCH_REFUSED_ADDRESS' && d.metadataValid === false;
+    return d;
+  });
 }
 if (OHTTP) {
   // Which page requests reached what. Static assets come from the page origins.

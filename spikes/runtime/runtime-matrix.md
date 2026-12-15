@@ -1,6 +1,6 @@
 # Runtime matrix (step 0.1, web half)
 
-Status: **web half run on Chromium only, automated, against a local wallet-service** (direct on 2026-12-14; over OHTTP through a local relay on 2026-12-15, see the OHTTP columns and "OHTTP run"). Everything else is "needs David on real browsers or devices" and is listed in the checklist below. Native (iOS and Android dev builds, Hermes timings, `sdk-providers-rn`) is the other half of 0.1 and is not covered here.
+Status: **web half run on Chromium only, automated, against a local wallet-service** (direct on 2026-12-14; over OHTTP through a local relay on 2026-12-15, see the OHTTP columns and "OHTTP run"; card login over oblivious fetch on 2026-12-15, see "Card login over oblivious fetch"). Everything else is "needs David on real browsers or devices" and is listed in the checklist below. Native (iOS and Android dev builds, Hermes timings, `sdk-providers-rn`) is the other half of 0.1 and is not covered here.
 
 Date: 2026-12-14. Spike: `mcard_wallet/spikes/runtime/` on branch `runtime-spike` (from `origin/main` 172f423; the spike does not depend on the unmerged stack). Raw output: `spikes/runtime/results/web-chromium.json`.
 
@@ -59,6 +59,24 @@ OHTTP findings:
 2. Pin `verify` re-fetches the key config once per transport instance. Harmless (the fetch is unauthenticated and carries nothing about the holder), but an app should keep one transport per page, or use pin `use`.
 3. Default `ACCOUNT_CREATION_RATE_LIMIT` (5 per IP per hour) under OHTTP counts the relay's address, so every client behind one relay shares it: repeated spike runs need the `wallet:rate:%` keys cleared, as before. Production needs the decision noted in `wallet.md` §7.2.
 4. The relay's per-client limit (120/min) was not reached: a full run is 28 relay POSTs across two origins.
+
+## Card login over oblivious fetch (2026-12-15)
+
+**Result: a card login's two site fetches (`request_uri`, card_login.md step 10, and `/.well-known/membership-login`, §Service Discovery) go through the wallet service's gateway (`GET /fetch`, wallet.md §7.9, approved by David 2026-12-15). The page sends nothing to the login site: during the login step its only requests are two `POST /ohttp/ws-test` to the relay (plus one `GET /ohttp/key-config` with pin `verify`).** Three full OHTTP runs (pin `use` twice, `verify` once), all steps pass (the whole flow above, then the login steps). The last run of each mode is in `results/web-chromium-ohttp-pin-use.json` and `results/web-chromium-ohttp-pin-verify.json`.
+
+| Item | Value |
+|---|---|
+| SDK and services | `membership_card_protocol` branch `claude/project-thread-3su7wp` at c32e1f2 (wallet-service `GET /fetch`, app-sdk `obliviousFetch`, wallet-sdk login through it). Tarballs rebuilt from it. |
+| Test site | `scripts/login-site.mjs`: https on `127.0.0.1:443` as `login.spike.test` (an `/etc/hosts` line, removed afterwards), self-signed certificate. Serves a fresh signed `AuthenticationRequest` at `/login/r/<id>` and signed `LoginServiceMetadata` at `/.well-known/membership-login`, as JSON. It counts requests and user agents (`GET /stats`); it logs no URLs. |
+| wallet-service A (`:3002`) | `FETCH_ALLOW_PRIVATE_FOR_TESTS=1` with `WALLET_SERVICE_INSECURE_DEV=1` (the fetcher refuses loopback otherwise; startup refuses the flag without one of `NODE_ENV=test` or the dev flag) and `NODE_EXTRA_CA_CERTS=site.pem` (TLS verification stays on, against the hostname). |
+| wallet-service B (`:3003`) | No test flag: the negative control. |
+| Page step | `__spike.cardLogin(routerUrl, siteOrigin)`: `parseLoginHandoff` on `http://localhost:8099/login#request_uri=…`, then `fetchAndValidateLoginRequest({ transport })` and `fetchLoginServiceMetadata({ transport })`. A stub verifier accepts the server card (chain checks are not what this tests); the request and metadata signatures are checked for real. |
+| Network check | During the login step every page request must be a `POST` to the relay or, unpinned, `GET /ohttp/key-config`; no page request may ever go to the site's host; and the site must have seen exactly one `request_uri` and one well-known fetch, both with the gateway's fixed `User-Agent: membership-card-fetch/1`. Passed in all three runs. |
+| Negative | Origin B (service without the test flag): the same login gets `LOGIN_REQUEST_UNAVAILABLE` with reason `FETCH_REFUSED_ADDRESS`, and discovery reports the service unavailable. Passed in all three runs. |
+| Logs | wallet-service logged only `[oblivious-fetch] ok` and `[oblivious-fetch] refused FETCH_REFUSED_ADDRESS`. Neither service, relay nor TLS front logged the site's host. |
+| Timing (loopback) | `request_uri` 47 to 62 ms, discovery 31 to 36 ms (two HPKE round trips and a TLS fetch each). |
+
+Finding: **the deployed wallet service can't serve `GET /fetch` yet.** The dev and production deploys use the Cloudflare Workers preset, and workerd cannot connect to a checked address with TLS verified against the hostname (its `fetch()` and `node:https` resolve the name again; `cloudflare:sockets` refuses Cloudflare's own address ranges). There the route fails closed (`FETCH_UNAVAILABLE`), so card login in the web wallet against dev needs the wallet service on the `node-server` build, or a separate Node fetcher. See `wallet-service/DEPLOYMENT.md`.
 
 ## Not run here
 
@@ -186,3 +204,16 @@ PORT=4002 REDIS_URL=redis://localhost:6379/2 DB_PATH=/tmp/relayB.db APP_REGISTRY
 TRANSPORT=ohttp PIN_MODE=use node scripts/run-playwright.mjs      # writes results/web-chromium-ohttp-pin-use.json
 TRANSPORT=ohttp PIN_MODE=verify node scripts/run-playwright.mjs   # writes results/web-chromium-ohttp-pin-verify.json
 ```
+
+Card login step (part of the OHTTP run; set `LOGIN_SITE=` to skip it):
+
+```bash
+openssl req -x509 -newkey rsa:2048 -keyout site-key.pem -out site.pem -days 2 -nodes -subj /CN=login.spike.test -addext "subjectAltName=DNS:login.spike.test"
+echo "127.0.0.1 login.spike.test" | sudo tee -a /etc/hosts     # remove afterwards
+sudo SITE_HOST=login.spike.test CERT=site.pem KEY=site-key.pem node scripts/login-site.mjs &   # port 443
+# wallet-service A also gets: FETCH_ALLOW_PRIVATE_FOR_TESTS=1 WALLET_SERVICE_INSECURE_DEV=1 NODE_EXTRA_CA_CERTS=$PWD/site.pem
+# wallet-service B stays without the flag (the negative control)
+NODE_EXTRA_CA_CERTS=$PWD/site.pem TRANSPORT=ohttp PIN_MODE=use node scripts/run-playwright.mjs
+```
+
+`FETCH_ALLOW_PRIVATE_FOR_TESTS` lifts only the address rule (https, port 443, DNS names, TLS verification, size, time and content-type rules still apply). Never set it outside a test machine.
