@@ -88,7 +88,7 @@ export default tseslint.config(
 
   // Node-side config and tooling files.
   {
-    files: ["*.config.{js,cjs,mjs}", "apps/*/*.config.{js,cjs,mjs}", "tools/**/*.mjs"],
+    files: ["*.config.{js,cjs,mjs}", "apps/*/*.config.{js,cjs,mjs}", "apps/*/scripts/**/*.mjs", "tools/**/*.mjs"],
     languageOptions: { globals: { ...globals.node } },
     rules: { "@typescript-eslint/no-require-imports": "off" },
   },
