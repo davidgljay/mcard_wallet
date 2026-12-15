@@ -108,6 +108,9 @@ importers:
 
   packages/ui:
     dependencies:
+      '@mcard/core':
+        specifier: workspace:*
+        version: link:../core
       phosphor-react-native:
         specifier: ^3.0.6
         version: 3.0.6(react-native-svg@15.16.0(react-native@0.88.1(@babel/core@7.29.17)(@react-native/metro-config@0.88.1(@babel/core@7.29.17))(@types/react@19.3.3)(react@19.3.0))(react@19.3.0))(react-native@0.88.1(@babel/core@7.29.17)(@react-native/metro-config@0.88.1(@babel/core@7.29.17))(@types/react@19.3.3)(react@19.3.0))(react@19.3.0)

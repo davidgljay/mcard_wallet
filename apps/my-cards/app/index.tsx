@@ -2,8 +2,8 @@ import type { WalletCore } from "@mcard/core";
 import { getSecureRandom } from "@mcard/adapters";
 import { Hello } from "@mcard/ui";
 
-// Placeholder core, to show the app can use @mcard/core.
-const core: WalletCore = { kind: "hello" };
+// Placeholder, to show the app can use @mcard/core. Only `kind` is needed until MockCore exists.
+const core: Pick<WalletCore, "kind"> = { kind: "mock" };
 
 function randomCheck(): string {
   try {
