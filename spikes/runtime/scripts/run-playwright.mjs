@@ -11,6 +11,16 @@
 // service accepts one WEBAUTHN_ORIGIN.
 //
 //   node scripts/run-playwright.mjs   (needs scripts/serve.mjs on 8099 and 8098)
+//
+// OHTTP run (TRANSPORT=ohttp): the page talks to a relay per origin
+// (RELAY_A, RELAY_B) and fetches nothing from the wallet service except,
+// with PIN_MODE=verify, GET /ohttp/key-config. The key config is pinned:
+// fetched here, out of band (standing in for the app bundle), and handed to
+// the page. Every page request is recorded; any other request to a wallet
+// service (or to the same-origin /ws proxy) fails the run. A last step loads
+// the page from an origin the relay does not allow and checks it cannot read
+// relay or key-config responses.
+//   TRANSPORT=ohttp PIN_MODE=use node scripts/run-playwright.mjs
 import { chromium } from 'playwright';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,7 +31,27 @@ const B = process.env.ORIGIN_B ?? 'http://localhost:8098';
 const out = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'results');
 fs.mkdirSync(out, { recursive: true });
 
-const results = { startedAt: new Date().toISOString(), steps: [] };
+const OHTTP = process.env.TRANSPORT === 'ohttp';
+const PIN_MODE = process.env.PIN_MODE ?? 'use'; // use | verify | none
+const WS_A = process.env.WS_A ?? 'http://localhost:3002';
+const WS_B = process.env.WS_B ?? 'http://localhost:3003';
+const RELAY_A = process.env.RELAY_A ?? 'http://localhost:4001';
+const RELAY_B = process.env.RELAY_B ?? 'http://localhost:4002';
+const BAD_ORIGIN = process.env.BAD_ORIGIN ?? 'http://127.0.0.1:8099'; // same server as A, an origin the relay does not allow
+async function pageUrl(origin, ws, relay) {
+  if (!OHTTP) return origin;
+  const q = new URLSearchParams({ transport: 'ohttp', ws, relay });
+  if (PIN_MODE !== 'none') {
+    const kc = await (await fetch(`${ws}/ohttp/key-config`)).json();
+    q.set('pin', Buffer.from(JSON.stringify({ ...kc, mode: PIN_MODE })).toString('base64url'));
+  }
+  return `${origin}/?${q}`;
+}
+const urlA = await pageUrl(A, WS_A, RELAY_A);
+const urlB = await pageUrl(B, WS_B, RELAY_B);
+const outName = OHTTP ? `web-chromium-ohttp-pin-${PIN_MODE}.json` : 'web-chromium.json';
+
+const results = { startedAt: new Date().toISOString(), transport: OHTTP ? 'ohttp' : 'bypass', pinMode: OHTTP ? PIN_MODE : null, steps: [] };
 const record = (name, pass, data) => {
   results.steps.push({ name, pass, ...data });
   console.log(pass ? 'PASS' : 'FAIL', name, JSON.stringify(data).slice(0, 400));
@@ -33,7 +63,9 @@ const ctx = await browser.newContext();
 const page = await ctx.newPage();
 page.on('console', (m) => { if (m.type() === 'error') console.log('  [page error]', m.text().slice(0, 300)); });
 page.on('pageerror', (e) => console.log('  [pageerror]', String(e).slice(0, 300)));
-await page.goto(A);
+const requests = [];
+page.on('request', (r) => requests.push({ method: r.method(), url: r.url(), type: r.resourceType() }));
+await page.goto(urlA);
 const cdp = await ctx.newCDPSession(page);
 await cdp.send('WebAuthn.enable');
 let authenticatorId;
@@ -57,7 +89,7 @@ const setup = await step('setupWallet + primary-key checks (origin A)', async ()
 
 if (setup) {
   // Credential inventory (public fields only).
-  await page.goto(B);
+  await page.goto(urlB);
   const envB = await step('env (origin B, fresh storage)', () => call('env'));
   // The authenticator now holds two resident credentials for this rp: the
   // device-bound passkey (16-byte random user handle) and the synced backup
@@ -68,13 +100,13 @@ if (setup) {
   await call('pickPasskey', synced ? Buffer.from(synced.id, 'base64').toString('base64url') : null);
   const rec = await step('recovery start on new device: user handle discovery + initiateRecovery', () => call('startRecoveryOnNewDevice'));
   if (rec) {
-    await page.goto(A);
+    await page.goto(urlA);
     const appr = await step('early approval from original device (openTransferWindow + approveRecovery)', async () => {
       const d = await call('approveEarlyFromOriginalDevice', setup.cardHash, rec.recoveryId);
       d.pass = d.ok === true;
       return d;
     });
-    await page.goto(B);
+    await page.goto(urlB);
     await call('pickPasskey', synced ? Buffer.from(synced.id, 'base64').toString('base64url') : null); // page reload cleared it
     const fin = await step('release + recoverWallet on new device; primary key re-derived and equal', async () => {
       const d = await call('finishRecovery', rec.cardHash, rec.recoveryId, setup.primaryPublicKeyB64);
@@ -95,7 +127,7 @@ if (setup) {
 {
   const ctx2 = await browser.newContext();
   const p2 = await ctx2.newPage();
-  await p2.goto(A);
+  await p2.goto(urlA);
   const c2 = await ctx2.newCDPSession(p2);
   await c2.send('WebAuthn.enable');
   await c2.send('WebAuthn.addVirtualAuthenticator', { options: { ...authOptions, hasPrf: false } });
@@ -105,7 +137,42 @@ if (setup) {
   });
   await ctx2.close();
 }
+if (OHTTP) {
+  // Which page requests reached what. Static assets come from the page origins.
+  const host = (u) => new URL(u).origin;
+  const wsOrigins = new Set([host(WS_A), host(WS_B)]);
+  const relayOrigins = new Set([host(RELAY_A), host(RELAY_B)]);
+  const toWs = requests.filter((r) => wsOrigins.has(host(r.url)));
+  const toWsProxy = requests.filter((r) => new URL(r.url).pathname.startsWith('/ws/'));
+  const toRelay = requests.filter((r) => relayOrigins.has(host(r.url)));
+  const other = requests.filter((r) => !wsOrigins.has(host(r.url)) && !relayOrigins.has(host(r.url)) && ![A, B].includes(host(r.url)));
+  const bypassing = [...toWs.filter((r) => !(r.method === 'GET' && new URL(r.url).pathname === '/ohttp/key-config')), ...toWsProxy];
+  const expectedKeyConfigGets = PIN_MODE === 'use' ? 0 : null;
+  record('network: no page request reaches the wallet service except GET /ohttp/key-config', bypassing.length === 0 && other.length === 0 && (expectedKeyConfigGets === null || toWs.length === expectedKeyConfigGets) && toRelay.every((r) => r.method === 'POST' && /\/ohttp\/[^/]+$/.test(new URL(r.url).pathname)), {
+    relayPosts: toRelay.length,
+    walletServiceRequests: toWs.map((r) => `${r.method} ${new URL(r.url).host}${new URL(r.url).pathname}`),
+    bypassing: bypassing.map((r) => `${r.method} ${r.url}`),
+    otherHosts: [...new Set(other.map((r) => host(r.url)))],
+  });
+
+  // Negative: a page from an origin the relay does not allow cannot read relay (or key-config) responses.
+  const ctx3 = await browser.newContext();
+  const p3 = await ctx3.newPage();
+  await p3.goto(BAD_ORIGIN);
+  await step(`negative: page on non-allowed origin ${BAD_ORIGIN} cannot read relay or key-config responses`, async () => {
+    const r = await p3.evaluate(async ({ relay, ws }) => {
+      const attempt = async (fn) => { try { const res = await fn(); return `read ${res.status}`; } catch (e) { return `blocked: ${e.name}`; } };
+      return {
+        relayPreflighted: await attempt(() => fetch(`${relay}/ohttp/ws-test`, { method: 'POST', headers: { 'content-type': 'application/x-card-protocol-ohttp+hpke' }, body: '{"enc":"x","ciphertext":"y"}' })),
+        relaySimple: await attempt(() => fetch(`${relay}/ohttp/ws-test`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{"enc":"x","ciphertext":"y"}' })),
+        keyConfig: await attempt(() => fetch(`${ws}/ohttp/key-config`)),
+      };
+    }, { relay: RELAY_A, ws: WS_A });
+    return { pass: Object.values(r).every((v) => v.startsWith('blocked')), ...r };
+  });
+  await ctx3.close();
+}
 results.finishedAt = new Date().toISOString();
-fs.writeFileSync(path.join(out, 'web-chromium.json'), JSON.stringify(results, null, 2));
+fs.writeFileSync(path.join(out, outName), JSON.stringify(results, null, 2));
 await browser.close();
 process.exit(results.steps.every((s) => s.pass) ? 0 : 1);

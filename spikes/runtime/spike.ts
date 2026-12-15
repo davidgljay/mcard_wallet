@@ -44,6 +44,12 @@ const WS = new URL(params.get('ws') ?? '/ws', location.origin).toString().replac
 const RELAY = new URL(params.get('relay') ?? '/relay', location.origin).toString().replace(/\/$/, '');
 const RP_ID = params.get('rpId') ?? undefined; // default: location.hostname
 const OHTTP = params.get('transport') === 'ohttp'; // default: bypass (direct), like dev-tests
+// ?pin=<base64url JSON of { kemId, kdfId, aeadId, publicKey, targetId, mode? }>:
+// the wallet service's OHTTP key config, pinned in the "app bundle" (app-sdk
+// pinnedKeyConfigs, oblivious_transport.md 2026-12-15). mode 'use' (default)
+// never fetches /ohttp/key-config; 'verify' fetches it from the service
+// (CORS) and refuses a key that differs.
+const PIN = params.get('pin') ? JSON.parse(new TextDecoder().decode(base64UrlToBytes(params.get('pin')!))) : undefined;
 
 const log: string[] = [];
 const say = (m: string) => {
@@ -55,7 +61,11 @@ const say = (m: string) => {
 };
 
 function makeTransport(): HpkeObliviousProtocolTransport {
-  const inner = new HpkeObliviousProtocolTransport({ relayBaseUrl: RELAY, walletServiceBaseUrl: WS });
+  const inner = new HpkeObliviousProtocolTransport({
+    relayBaseUrl: RELAY,
+    walletServiceBaseUrl: WS,
+    ...(PIN ? { pinnedKeyConfigs: { [WS]: PIN } } : {}),
+  });
   if (OHTTP) return inner;
   return new Proxy(inner, {
     get(target, prop, receiver) {
@@ -128,7 +138,7 @@ export const spike = {
     pickedCredentialId = credentialIdB64 ? base64UrlToBytes(credentialIdB64) : undefined;
   },
 
-  config: () => ({ WS, RELAY, RP_ID: RP_ID ?? location.hostname, transport: OHTTP ? 'ohttp' : 'bypass', origin: location.origin }),
+  config: () => ({ WS, RELAY, RP_ID: RP_ID ?? location.hostname, transport: OHTTP ? 'ohttp' : 'bypass', pin: PIN ? (PIN.mode ?? 'use') : null, origin: location.origin }),
 
   async env() {
     const pk: any = (globalThis as any).PublicKeyCredential;
