@@ -9,7 +9,7 @@
     "android": "expo start --android",
     "web": "expo start --web",
     "typecheck": "tsc -p tsconfig.json",
-    "build:web": "expo export -p web",
+    "build:web": "expo export -p web && node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON ../../tools/csp/write-headers.mjs",
     "fonts:copy": "node scripts/copy-fonts.mjs",
     "fonts:check": "node scripts/copy-fonts.mjs --check"
   },
