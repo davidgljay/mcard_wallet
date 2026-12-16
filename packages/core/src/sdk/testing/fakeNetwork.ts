@@ -5,8 +5,7 @@
  *
  * The fake relay decrypts with the gateway's real HPKE secret key, so a request only gets an answer if the real
  * `HpkeObliviousProtocolTransport` sealed it to the pinned key. Every URL the transport fetched is recorded, so tests
- * can show that the wallet service's key config is never fetched and nothing but the relay (and the press's key
- * config) is contacted.
+ * can show that no key config is ever fetched and nothing but the relay is contacted.
  */
 import {
   base64UrlToBytes,
@@ -72,11 +71,16 @@ export interface FakeAccount {
   deviceCredentialId?: string;
   deviceWrapper?: string;
   backups: string[];
+  /** backup id -> what the backup registered: the wrapped decryption key and the keyring it opens (base64url / id). */
+  backupBlobs: Map<string, { wrappedBlob: string; keyringId: string }>;
 }
 
 export interface FakeRecovery {
   id: string;
+  cardHash: string;
+  backupId: string;
   status: "pending" | "released" | "cancelled";
+  /** Seconds until release. Set to 0 to let the release go through (the 72 hours have passed). */
   releaseIn: number;
 }
 
@@ -91,10 +95,15 @@ export class FakeServices {
   readonly sites = new Map<string, { status: number; json: unknown }>();
   readonly calls: string[] = [];
   readonly fetched: string[] = [];
+  /** Every keyring blob ever stored, by keyring id (base64url), as the federation keeps them. */
+  readonly keyrings = new Map<string, string>();
   /** Called with each claimed card's public key (base64url), as the press would issue it. */
   onClaim: ((recipientPubkey: string) => void) | undefined;
-  /** Set to make the wallet service refuse the first backup (D14: no channel). */
-  requireNotificationChannel = false;
+  /**
+   * The wallet service refuses a backup with no notification channel, as the real one does today (wallet-service
+   * create-backup.ts:313-319). Tests that need setup to finish set it to false until D14 ships in the wallet service.
+   */
+  requireNotificationChannel = true;
   private sessions = new Map<string, string>();
 
   walletService(method: string, path: string, body: Json, headers: Record<string, string>): Reply {
@@ -109,7 +118,8 @@ export class FakeServices {
       const ok = mlDsa44Verify(primaryPublicKey, base64UrlToBytes(body.challenge as string), base64UrlToBytes(body.signature as string));
       if (!ok) return reply(401, { error: "signature" });
       const serviceSecret = bytesToBase64Url(testBytes("ss"));
-      this.accounts.set(cardHash, { cardHash, primaryPublicKey, serviceSecret, keyringId, backups: [] });
+      this.keyrings.set(keyringId, blob);
+      this.accounts.set(cardHash, { cardHash, primaryPublicKey, serviceSecret, keyringId, backups: [], backupBlobs: new Map() });
       const token = `session-${++counter}`;
       this.sessions.set(token, cardHash);
       return reply(200, { service_secret: serviceSecret, account_id: "acct", keyring_id: keyringId, session_token: token, expires_at: "2099-01-01T00:00:00.000Z" });
@@ -122,19 +132,32 @@ export class FakeServices {
       if (!acct) return reply(404, { error: "no account" });
       const blob = body.new_encrypted_keyring_blob as string;
       acct.keyringId = keccak256(base64UrlToBytes(blob));
+      this.keyrings.set(acct.keyringId, blob);
       const device = body.device as { webauthn_credential_id: string; device_wrapper: string } | undefined;
       if (device) {
         acct.deviceCredentialId = device.webauthn_credential_id;
         acct.deviceWrapper = device.device_wrapper;
       }
-      return reply(200, { service_secret: acct.serviceSecret, keyring_id: acct.keyringId });
+      if (body.rotate_service_secret !== false) acct.serviceSecret = bytesToBase64Url(testBytes("ss"));
+      // A recovery's rotation returns a session for the recovering device, which installs its wrapper with it.
+      let session: { session_token: string } | Record<string, never> = {};
+      if (typeof body.recovery_id === "string") {
+        const token = `session-${++counter}`;
+        this.sessions.set(token, acct.cardHash);
+        session = { session_token: token };
+      }
+      return reply(200, { service_secret: acct.serviceSecret, keyring_id: acct.keyringId, ...session });
     }
     m = /^\/accounts\/([0-9a-f]+)\/backups$/.exec(path);
     if (method === "POST" && m) {
       const channels = (body.notification_channels ?? {}) as Json;
       if (this.requireNotificationChannel && Object.keys(channels).length === 0) return reply(400, { error: "At least one notification channel is required." });
       const id = typeof body.backup_id === "string" ? body.backup_id : uuid();
-      this.accounts.get(m[1] as string)?.backups.push(id);
+      const acct = this.accounts.get(m[1] as string);
+      acct?.backups.push(id);
+      if (typeof body.wrapped_blob === "string" && typeof body.keyring_id === "string") {
+        acct?.backupBlobs.set(id, { wrappedBlob: body.wrapped_blob, keyringId: body.keyring_id });
+      }
       return reply(200, { backup_id: id, status: "active" });
     }
     if (method === "POST" && path === "/auth/passkey/challenge") {
@@ -173,7 +196,12 @@ export class FakeServices {
       const rec = this.recoveries.get(m[1] as string);
       if (!rec) return reply(404, { error: "no recovery" });
       if (rec.status === "cancelled") return reply(410, { error: "cancelled" });
-      return reply(425, { retry_after: rec.releaseIn }, { "retry-after": String(rec.releaseIn) });
+      if (rec.releaseIn > 0) return reply(425, { retry_after: rec.releaseIn }, { "retry-after": String(rec.releaseIn) });
+      const acct = this.accounts.get(rec.cardHash);
+      const backup = acct?.backupBlobs.get(rec.backupId);
+      if (!acct || !backup) return reply(404, { error: "no backup" });
+      rec.status = "released";
+      return reply(200, { wrapped_blob: backup.wrappedBlob, keyring_id: backup.keyringId, current_keyring_id: acct.keyringId, approved_early: false });
     }
     m = /^\/accounts\/([0-9a-f]+)\/security-challenge$/.exec(path);
     if (method === "POST" && m) {
@@ -181,10 +209,15 @@ export class FakeServices {
       if (!acct) return reply(404, { error: "no account" });
       return reply(200, { challenge: bytesToBase64Url(testBytes("sc")), allowed_credentials: [this.syncedCredential ?? ""] });
     }
+    m = /^\/keyrings\/([0-9a-f]+)$/.exec(path);
+    if (method === "GET" && m) {
+      const blob = this.keyrings.get(m[1] as string);
+      return blob ? reply(200, { encrypted_blob: blob }) : reply(404, { error: "no keyring" });
+    }
     m = /^\/accounts\/([0-9a-f]+)\/recovery$/.exec(path);
     if (method === "POST" && m) {
       const id = uuid();
-      this.recoveries.set(id, { id, status: "pending", releaseIn: 72 * 3600 });
+      this.recoveries.set(id, { id, cardHash: m[1] as string, backupId: String(body.backup_id), status: "pending", releaseIn: 72 * 3600 });
       return reply(200, { recovery_id: id, expires_at: "2099-01-04T00:00:00.000Z" });
     }
     if (method === "GET" && path === "/fetch") {
@@ -232,6 +265,7 @@ export interface FakeNetwork {
   /** Every URL the transport fetched directly (relay posts and key-config gets). */
   urls: string[];
   walletServiceKeyConfig: OhttpKeyConfig;
+  pressKeyConfig: OhttpKeyConfig;
 }
 
 /** The relay, both gateways and the press's key-config endpoint, behind one `fetch`. */
@@ -268,16 +302,24 @@ export async function createFakeNetwork(services = new FakeServices()): Promise<
     return respond(200, { nonce: bytesToBase64Url(resp.nonce), ciphertext: bytesToBase64Url(resp.ciphertext) });
   };
 
-  return { services, fetch: fetchImpl as unknown as TransportFetch, urls, walletServiceKeyConfig: keyConfigJson(ws.config, WS_TARGET) };
+  return {
+    services,
+    fetch: fetchImpl as unknown as TransportFetch,
+    urls,
+    walletServiceKeyConfig: keyConfigJson(ws.config, WS_TARGET),
+    pressKeyConfig: keyConfigJson(press.config, PRESS_TARGET),
+  };
 }
 
-export function testEnvironment(pin: OhttpKeyConfig | null): Environment {
+/** The test environment, with both key configs pinned as given (pass a network's, or null to leave one out). */
+export function testEnvironment(pins: { walletServiceKeyConfig: OhttpKeyConfig | null; pressKeyConfig: OhttpKeyConfig | null }): Environment {
   return {
     name: "dev",
     pressUrl: PRESS,
     walletServiceUrl: WS,
     relayUrl: RELAY,
-    walletServiceKeyConfig: pin,
+    walletServiceKeyConfig: pins.walletServiceKeyConfig,
+    pressKeyConfig: pins.pressKeyConfig,
     loginRouterUrl: null,
     chainId: 421614,
     myCardsOrigin: "https://my.test",

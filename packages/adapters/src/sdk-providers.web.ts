@@ -6,6 +6,13 @@ const STORAGE_NAMESPACE = "mcard-wallet";
 
 let shared: SdkProviders | undefined;
 
+interface StorageManagerLike {
+  persisted?: () => Promise<boolean>;
+  persist?: () => Promise<boolean>;
+}
+
+const navigatorStorage = (): StorageManagerLike | undefined => (globalThis.navigator as { storage?: StorageManagerLike } | undefined)?.storage;
+
 /**
  * Web: sdk-providers-web. Keys are WebCrypto keys (software protection: the browser holds them, not a secure element),
  * storage is IndexedDB, and passkeys are WebAuthn with the PRF extension, for this page's own origin as the RP id.
@@ -18,9 +25,16 @@ export function createSdkProviders(): SdkProviders {
     passkeyProvider: new WebAuthnPasskeyProvider({ rpName: "My Cards", userName: "My Cards" }),
     keyProtection: "software",
     storageDurability: async () => {
-      const storage = (globalThis.navigator as { storage?: { persisted?: () => Promise<boolean> } } | undefined)?.storage;
+      const storage = navigatorStorage();
       if (typeof storage?.persisted !== "function") return "unknown";
       return (await storage.persisted()) ? "durable" : "may-be-cleared";
+    },
+    // Asked for when a wallet is set up or recovered here: without it the browser may clear IndexedDB (and with it the
+    // only copy of a card key accepted after the backup) under storage pressure. The browser may say no; that is fine.
+    requestDurableStorage: async () => {
+      const storage = navigatorStorage();
+      if (typeof storage?.persist !== "function") return false;
+      return storage.persist();
     },
   };
   return shared;

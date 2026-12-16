@@ -4,7 +4,8 @@
  * Custody rule (screen-core-map.md A1): these records hold PUBLIC data only: card public keys and addresses, backup
  * ids, recovery ids, display text the holder typed or the card shows. Never a private key, decryption key, wrapped
  * blob, passkey output or session token. Those stay inside the SDK calls (and the SDK's own encrypted keyring cache).
- * `assertRecordsHoldNoSecrets` in the tests checks every record written.
+ * SdkCore.test.ts checks this after a real setup on the fakes: each record has a fixed set of fields, and no record
+ * holds the service secret, a session token, the decryption key or the primary private key (raw, base64url or hex).
  *
  * Every read validates the shape and drops what does not fit, so a damaged record reads as "nothing there" rather
  * than crashing startup.
@@ -49,6 +50,11 @@ export interface CardRecord {
   readonly hasServices: boolean;
   readonly acceptedAt: string;
   readonly notify: boolean;
+  /**
+   * Whether the card's key is in the keyring the wallet's backups restore. False for every card accepted today: its
+   * key is written to this device's keyring only (see SdkCore.getBackupStatus). A record without it reads as false.
+   */
+  readonly inBackup: boolean;
 }
 
 /** A recovery started on this device (S2X), between `initiateRecovery` and `recoverWallet`. */
@@ -75,10 +81,10 @@ function parseWallet(v: unknown): WalletRecord | null {
 function parseCard(v: unknown): CardRecord | null {
   const o = obj(v);
   if (!o || o.v !== 1) return null;
-  const { id, pubkey, address, holderName, communityName, typeLabel, issuerPubkey, hasServices, acceptedAt, notify } = o;
+  const { id, pubkey, address, holderName, communityName, typeLabel, issuerPubkey, hasServices, acceptedAt, notify, inBackup } = o;
   if (!isStr(id) || !isStr(pubkey) || !isStr(address) || !isStr(holderName) || !isStr(communityName) || !isStr(typeLabel)) return null;
   if (!isStrOrNull(issuerPubkey) || typeof hasServices !== "boolean" || !isStr(acceptedAt) || typeof notify !== "boolean") return null;
-  return { v: 1, id, pubkey, address, holderName, communityName, typeLabel, issuerPubkey, hasServices, acceptedAt, notify };
+  return { v: 1, id, pubkey, address, holderName, communityName, typeLabel, issuerPubkey, hasServices, acceptedAt, notify, inBackup: inBackup === true };
 }
 
 function parseRecovery(v: unknown): RecoveryRecord | null {

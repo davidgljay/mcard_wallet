@@ -1,7 +1,7 @@
 export type * from "./wallet-core";
 export { createAppStore } from "./state/appStore";
 export type { AppState, AppStore } from "./state/appStore";
-export { getEnvironment, isConfigured, selectCore, PROPOSED_PROD_LOGIN_ROUTER_HOST } from "./config/environment";
+export { getEnvironment, isConfigured, selectCore, MockCoreInProdError, PROPOSED_PROD_LOGIN_ROUTER_HOST } from "./config/environment";
 export type { CoreChoice, Environment, EnvironmentName, OhttpKeyConfig } from "./config/environment";
 export { parseIncomingLink, LINK_LIMITS } from "./links/parseIncomingLink";
 export type { IncomingRoute, LoginRoute, InviteRoute, InvalidLinkReason, ParseOptions } from "./links/parseIncomingLink";

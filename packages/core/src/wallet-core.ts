@@ -234,8 +234,10 @@ export interface InviteView {
   /**
    * `new`: no wallet here yet, so J4 asks for a name and sets up the phone passkey.
    * `existing`: J4E, name choice then the passkey prompt, no setup.
+   * `recovering`: a recovery of a wallet is waiting on this device (S2X). Accepting is refused until it finishes, so
+   *   the screen should send the person to the recovery instead of setting up a second wallet.
    */
-  readonly walletMode: "new" | "existing";
+  readonly walletMode: "new" | "existing" | "recovering";
 }
 
 /**
@@ -416,8 +418,12 @@ export type MaskedContact = string | null;
 
 /** S2: how safe the cards are from loss. Contains no secret. */
 export interface BackupStatus {
-  /** The synced passkey backup made at setup. `none` means setup did not finish a backup. */
-  readonly passkeyBackup: "saved" | "none";
+  /**
+   * The synced passkey backup made at setup. `none` means setup did not finish a backup. `incomplete` means a backup
+   * exists but does not hold every card: a card accepted after the backup's keyring was uploaded has its key only on
+   * this device, so restoring from the backup would not bring it back. `ui` must not show it as safe.
+   */
+  readonly passkeyBackup: "saved" | "incomplete" | "none";
   /** How this device protects the card keys. `software` is the web build, which `ui` pairs with the "get the phone app" nudge. */
   readonly keyProtection: "hardware" | "software";
   /** Web only in practice: whether the browser may clear this site's data. `unknown` on native. */
@@ -487,7 +493,15 @@ export type BeginRecoveryResult =
   | { readonly status: "failed"; readonly retryable: boolean };
 
 export type FinishRecoveryResult =
-  | { readonly status: "recovered"; readonly cards: readonly CardView[] }
+  | {
+      readonly status: "recovered";
+      readonly cards: readonly CardView[];
+      /**
+       * Prompt the holder to move the card to a new primary key (card_migration.md): the recovery replaced a device that
+       * may have been lost or stolen with the primary key on it. True after a full (72 h) recovery.
+       */
+      readonly cardMigrationRecommended: boolean;
+    }
   | { readonly status: "too-early"; readonly retryAfterSeconds: number }
   /** No recovery has been started on this device. */
   | { readonly status: "no-recovery" }

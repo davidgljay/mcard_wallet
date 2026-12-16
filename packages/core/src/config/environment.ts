@@ -35,13 +35,19 @@ export interface Environment {
    * wallet-service call, and every login-site fetch through the service's gateway, is sealed to this key.
    */
   readonly walletServiceKeyConfig: OhttpKeyConfig | null;
+  /**
+   * The press's OHTTP key config, pinned in the build (`use` mode) like the wallet service's. `SdkCore` refuses to start
+   * without it, so the press's `/ohttp/key-config` is never fetched directly (a direct fetch would tell the press, and
+   * anyone on the path, this device's address and that it is about to use the press).
+   */
+  readonly pressKeyConfig: OhttpKeyConfig | null;
   /** The static login router that sends a login request to the right wallet. */
   readonly loginRouterUrl: string | null;
   /** The chain the contracts are on. */
   readonly chainId: number;
   /** Where the My Cards web app is served; also the passkey relying-party origin for the web build. */
   readonly myCardsOrigin: string;
-  /** Which core the shell builds. `sdk` needs `walletServiceKeyConfig` (see `selectCore`). */
+  /** Which core the shell builds. `sdk` needs `walletServiceKeyConfig` and `pressKeyConfig` (see `selectCore`). */
   readonly core: CoreChoice;
 }
 
@@ -57,6 +63,8 @@ const DEV: Environment = {
   // TODO(2.4): fill in from the dev wallet service's `GET /ohttp/key-config` once it is deployed with a stable key, then
   // set `core: "sdk"`. Until then the shell builds MockCore.
   walletServiceKeyConfig: null,
+  // TODO(2.4): fill in from the dev press's `GET /ohttp/key-config` with the wallet service's pin.
+  pressKeyConfig: null,
   // TODO(Open Question 4): the router's dev address is not decided.
   loginRouterUrl: null,
   chainId: 421614, // Arbitrum Sepolia
@@ -71,12 +79,15 @@ const PROD: Environment = {
   walletServiceUrl: null,
   relayUrl: null,
   walletServiceKeyConfig: null,
+  pressKeyConfig: null,
   // Proposed in the strategic plan, Open Question 4: login.membershipcard.io. Not decided, and nothing is deployed there.
   // TODO(4.x): set once the router is deployed.
   loginRouterUrl: null,
   chainId: 42161, // Arbitrum One
   myCardsOrigin: "https://my.membershipcard.io",
-  core: "mock",
+  // Prod never runs the mock (selectCore refuses it). Until prod is deployed and pinned, SdkCore refuses to start here
+  // (SdkCoreConfigError), so a prod build fails loudly instead of showing fixture cards.
+  core: "sdk",
 };
 
 /** The proposed prod address of the login router (strategic plan, Open Question 4). Proposed only; do not use it as a live address. */
@@ -91,12 +102,23 @@ export function isConfigured(env: Environment): boolean {
   return env.pressUrl !== null && env.walletServiceUrl !== null && env.relayUrl !== null && env.loginRouterUrl !== null;
 }
 
+/** A prod environment that asks for the mock core. Fixed text, safe for the error reporter. */
+export class MockCoreInProdError extends Error {
+  constructor() {
+    super("The prod environment must never run MockCore (fixture cards in place of the holder's own).");
+    this.name = "MockCoreInProdError";
+  }
+}
+
 /**
  * The core the shell should build. `sdk` only when the environment asks for it; nothing falls back to the mock
- * silently. An `sdk` build without the service addresses or the pinned wallet-service key config is refused when the
- * shell constructs SdkCore (`SdkCoreConfigError`), so a half-configured build never runs custody code against a guessed
- * setup and never quietly shows fixture data in its place. Both environments say `mock` until the dev key is pinned.
+ * silently. An `sdk` build without the service addresses or the pinned key configs is refused when the shell
+ * constructs SdkCore (`SdkCoreConfigError`), so a half-configured build never runs custody code against a guessed
+ * setup and never quietly shows fixture data in its place. Dev says `mock` until the dev keys are pinned.
+ *
+ * Throws `MockCoreInProdError` for a prod environment that asks for `mock`: prod never shows fixture data.
  */
 export function selectCore(env: Environment): CoreChoice {
+  if (env.name === "prod" && env.core !== "sdk") throw new MockCoreInProdError();
   return env.core === "sdk" ? "sdk" : "mock";
 }

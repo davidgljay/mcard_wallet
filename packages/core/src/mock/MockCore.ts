@@ -619,7 +619,8 @@ export class MockCore implements WalletCore {
     if (state.kind === "ready") {
       const cards = this.restoreCards();
       this.setRecovery({ kind: "recovered" });
-      return { status: "recovered", cards };
+      // The mock's recovery is the full 72 h wait, which the SDK reports as a rotation: migration is recommended.
+      return { status: "recovered", cards, cardMigrationRecommended: true };
     }
     if (state.kind === "idle") return { status: "no-recovery" };
     return { status: "failed", retryable: false };

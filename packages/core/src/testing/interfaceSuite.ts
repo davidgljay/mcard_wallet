@@ -196,6 +196,8 @@ export function runWalletCoreSuite(name: string, makeCore: MakeCore, caps: Suite
     });
 
     it("a dismissed or unsupported passkey creates nothing", async (ctx) => {
+      // A core that cannot stage these (no link for either) skips rather than passing without a check.
+      if (!caps.links.invites["passkey-cancelled"] && !caps.links.invites["passkey-unsupported"]) return ctx.skip();
       for (const c of ["passkey-cancelled", "passkey-unsupported"] as const) {
         const l = caps.links.invites[c];
         if (!l) continue;
@@ -237,6 +239,7 @@ export function runWalletCoreSuite(name: string, makeCore: MakeCore, caps: Suite
     });
 
     it("login variants", async (ctx) => {
+      if (!caps.links.logins["ok-two-cards"] && !caps.links.logins["ok-name"] && !caps.links.logins["ok-warning"]) return ctx.skip();
       const core = await open(ctx, "has-cards");
       const two = caps.links.logins["ok-two-cards"];
       if (two) {
@@ -307,7 +310,7 @@ export function runWalletCoreSuite(name: string, makeCore: MakeCore, caps: Suite
     it("backup status, alert contacts and extra backups", async (ctx) => {
       const core = await open(ctx, "has-cards");
       const b = await core.getBackupStatus();
-      expect(["saved", "none"]).toContain(b.passkeyBackup);
+      expect(["saved", "incomplete", "none"]).toContain(b.passkeyBackup);
       expect(["hardware", "software"]).toContain(b.keyProtection);
       expect((await core.setAlertContact("email", "not an email")).status).toBe("invalid-contact");
       if (ni("setAlertContact")) await expectNotImplemented(core.setAlertContact("text", "+44 7700 900123"));
@@ -325,6 +328,8 @@ export function runWalletCoreSuite(name: string, makeCore: MakeCore, caps: Suite
       const core = await open(ctx, "has-cards");
       const b = await core.getBackupStatus();
       const set = (["email", "text", "trustedContact"] as const).filter((k) => b.alerts[k] !== null);
+      // No contact to remove (SdkCore cannot read them yet): skipped, not passed.
+      if (set.length === 0) return ctx.skip();
       for (const k of set.slice(1)) await core.setAlertContact(k === "trustedContact" ? "trusted-contact" : k, null);
       const last = set[0];
       if (last) expect((await core.setAlertContact(last === "trustedContact" ? "trusted-contact" : last, null)).status).toBe("last-contact");

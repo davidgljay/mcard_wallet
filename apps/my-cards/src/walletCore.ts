@@ -12,8 +12,9 @@ export interface WalletCoreDeps {
 
 /**
  * Builds the shell's one WalletCore: MockCore or SdkCore, as the environment's `core` switch says (see `selectCore`).
- * Both environments say `mock` until the dev wallet service's key config is pinned. An `sdk` build without that pin
- * throws `SdkCoreConfigError` here, on purpose: it never falls back to fixture data.
+ * Dev says `mock` until the dev wallet service's and press's key configs are pinned. An `sdk` build without those pins
+ * throws `SdkCoreConfigError` here, on purpose: it never falls back to fixture data. A prod environment that asks for
+ * the mock throws `MockCoreInProdError` (from `selectCore`): prod never shows fixture cards.
  *
  * TODO(3.1, 3.2): SdkCore is built without a chain reader or the wallet app card's signing client, so its chain and
  * setup paths throw NotImplementedError until those exist. No screen uses SdkCore before then.
