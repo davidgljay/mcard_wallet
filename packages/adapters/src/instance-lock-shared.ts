@@ -47,11 +47,15 @@ export class LockAbortedError extends Error {
   }
 }
 
-const NAME_SHAPE = /^[A-Za-z0-9:._-]{1,200}$/;
+/**
+ * The names a lock accepts. `@mcard/core/sdk` keeps the same pattern (`APP_LOCK_NAME_SHAPE`, used to map wallet-sdk's
+ * lock names and by its test lock); instance-lock.test.ts checks that the two stay equal.
+ */
+export const LOCK_NAME_SHAPE = /^[A-Za-z0-9:._-]{1,200}$/;
 
 /** Throws `TypeError` for a name that is not a plain identifier-like string. */
 export function assertLockName(name: string): void {
-  if (typeof name !== "string" || !NAME_SHAPE.test(name)) throw new TypeError("instance-lock: invalid lock name");
+  if (typeof name !== "string" || !LOCK_NAME_SHAPE.test(name)) throw new TypeError("instance-lock: invalid lock name");
 }
 
 /** One lock for wallet-wide work (setup, restore). */

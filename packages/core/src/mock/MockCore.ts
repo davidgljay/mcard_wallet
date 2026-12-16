@@ -395,6 +395,12 @@ export class MockCore implements WalletCore {
     if (record.case === "passkey-unsupported") return { status: "passkey-unsupported" };
     // A second accept of the same invite returns the card the first one made.
     if (record.acceptedCard) return { status: "ok", card: record.acceptedCard, ...this.acceptExtras(record) };
+    // The same invite again while its accept is unfinished finishes that accept (as SdkCore does), never a new setup.
+    if (this.unfinished?.record === record) {
+      this.unfinished = { record, displayName };
+      const resumed = await this.resumeAcceptInvite(onProgress);
+      return resumed.status === "nothing-to-resume" ? { status: "failed", retryable: false, cause: "unknown" } : resumed;
+    }
 
     const emit = (step: AcceptStep, stalled = false): void => onProgress?.({ step, stalled });
 

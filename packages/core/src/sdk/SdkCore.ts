@@ -4,10 +4,10 @@
  * Custody rules this file keeps (wallet-sdk README §Custody Invariants; screen-core-map.md I1–I4, A1–A3):
  * - It never holds a primary key, decryption key, wrapping key, passkey output or session token. Every operation that
  *   needs one calls an SDK function that derives, uses and wipes it inside its own scope (`setupWallet`, `recoverWallet`,
- *   `cancelRecoveryFromDevice`, the injected unlock). Where the SDK hands a decryption key or session token to a
- *   callback of ours (`setupWallet`'s `postSetupHook`, the unlock's callback), it is passed straight into wallet-sdk calls
- *   inside that callback (`acceptOpenOfferAndCountersign`, `syncKeyringWithService`) and never stored, copied or
- *   returned. Results are read for their public fields only and then dropped.
+ *   `cancelRecoveryFromDevice`, `backUpKeyring`). Where the SDK hands a decryption key or session token to a callback
+ *   of ours (`setupWallet`'s `postSetupHook`), it is passed straight into wallet-sdk calls inside that callback
+ *   (`acceptOpenOfferAndCountersign`) and never stored, copied or returned. No option or callback gives app code an
+ *   unlocked wallet. Results are read for their public fields only and then dropped.
  * - Persist before claim: a card is claimed only after wallet-sdk has stored the keyring holding its key on the wallet
  *   service (`acceptOpenOfferAndCountersign`), so every accepted card is in the keyring the backups restore. The wallet
  *   record and the card being added are written to this device before the card key exists (review H2), so an accept
@@ -60,7 +60,6 @@ import {
   setupWallet,
   startWalletInitiatedLogin,
   submitOpenOfferClaim,
-  syncKeyringWithService,
   WalletCreatedClaimFailedError,
   type AcceptOpenOfferResult,
   type EffectiveService,
@@ -123,8 +122,9 @@ import type {
 import { classifyFailure, errorCode, PasskeyPrfUnavailableError, StorageFailureError } from "./classify";
 import { utf8Encode } from "./encoding";
 import { isNotImplementedError, NotImplementedError, SdkCoreConfigError } from "./errors";
-import { LocalStore, type CardRecord, type PendingCardRecord, type RecoveryRecord } from "./localStore";
+import { LocalStore, type CardRecord, type PendingCardRecord, type RecoveryRecord, type UnconfirmedCard } from "./localStore";
 import { parseHttpsUrl, systemTimers, type Timers } from "./runtime";
+import { appLockName } from "./lockName";
 import { createGuardedTransport, transportConfigFrom, type RequestObserver, type TransportConfig, type TransportFetch } from "./transport";
 import { cardDisplay, displayText, loginWarnings, statusFromVerification, trustChainFromVerification } from "./views";
 
@@ -165,20 +165,21 @@ export interface WalletLock {
 }
 
 /**
- * What SdkCore reads from an unlocked wallet. wallet-sdk's `UnlockedWallet` (the argument `withUnlockedWallet` gives its
- * callback) has these fields and more. SdkCore passes `decryptionKey` and `sessionToken` straight into wallet-sdk calls
- * inside the callback and never keeps, copies or returns either; the unlock wipes them when the callback settles.
+ * What wallet-sdk's `backUpKeyring` returns (membership_card_protocol PR 78): public data only, the sync's outcome, the
+ * keyring id and the card addresses the service's keyring now holds. The unlock and the keys stay inside the call.
  */
-export interface UnlockedWalletScope {
-  readonly cardHash: string;
-  readonly sessionToken: string;
-  readonly decryptionKey: Uint8Array;
-  /** The service reported a keyring other than this device's cached one (another device added a card, or an older SDK). */
-  readonly keyringBehindService: boolean;
+export interface KeyringBackupResult {
+  readonly outcome: "in_sync" | "adopted" | "uploaded";
+  readonly keyringId: string;
+  readonly cardAddresses: readonly string[];
 }
 
-/** A scoped unlock with fresh user verification: wallet-sdk's `withUnlockedWallet`. */
-export type WalletUnlock = <T>(options: UnlockOptions, fn: (wallet: UnlockedWalletScope) => Promise<T>) => Promise<T>;
+/**
+ * wallet-sdk's `backUpKeyring`: unlocks with this device's passkey, brings the service's keyring up to date with this
+ * device's (every card key this device holds ends up in it) and wipes everything when it settles. It returns public
+ * data only, so the app may pass it in.
+ */
+export type BackUpKeyring = (options: UnlockOptions) => Promise<KeyringBackupResult>;
 
 export interface SdkCoreOptions {
   readonly environment: Environment;
@@ -195,12 +196,12 @@ export interface SdkCoreOptions {
   /** The wallet deployment's signed login-router registration token (public). Without it, no router registration URL. */
   readonly routerRegistrationToken?: WalletRegistrationToken;
   /**
-   * The scoped unlock (wallet-sdk `withUnlockedWallet`). Needed to bring an older card into the backup
-   * (`completeBackup`) and to resume an accept that stopped before its claim was signed. TODO(3.1): wallet-sdk
-   * 0.0.1-dev.43d8168 keeps `withUnlockedWallet` internal (not in its package exports), so nothing supplies this in an
-   * app build yet, and those two paths throw NotImplementedError. Pass nothing else: the callback gets the wallet's keys.
+   * wallet-sdk's `backUpKeyring` (membership_card_protocol PR 78), which brings an older card into the backup
+   * (`completeBackup`). TODO(3.1): wallet-sdk 0.0.1-dev.43d8168 does not have it yet, so until the pinned version does,
+   * nothing supplies this in an app build and `completeBackup` throws NotImplementedError. Once it ships, call it
+   * directly instead of taking it as an option.
    */
-  readonly unlockWallet?: WalletUnlock;
+  readonly backUpKeyring?: BackUpKeyring;
   /** Unexpected exceptions, for the sanitising error reporter. Never called with anything but the exception. */
   readonly reportError?: (error: unknown) => void;
   readonly now?: () => Date;
@@ -327,6 +328,21 @@ function decodeUtf8(bytes: Uint8Array): string {
 /** keccak256 of the canonical offer: names one offer across attempts (public). */
 const offerDigest = (offer: unknown): string => keccak256(canonicalize(offer as Record<string, unknown>));
 
+/** The stored claim is for this record's offer and key: its payload's offer is the offer, its recipient the key. */
+function claimMatchesRecord(p: PendingCardRecord): boolean {
+  const claim = p.claim;
+  if (!claim) return false;
+  const payload = claim.submission.claim_payload;
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return false;
+  const { offer, recipient_pubkey: recipient } = payload as Record<string, unknown>;
+  if (offer === null || typeof offer !== "object" || Array.isArray(offer)) return false;
+  try {
+    return recipient === claim.cardPubkey && offerDigest(offer) === offerDigest(p.offer);
+  } catch {
+    return false;
+  }
+}
+
 function validName(name: unknown): string | null {
   if (typeof name !== "string") return null;
   const clean = displayText(name, MAX_NAME_LENGTH + 1);
@@ -354,8 +370,11 @@ export class SdkCore implements WalletCore {
   private readonly storage: StorageProvider;
   private readonly store: LocalStore;
   private readonly acceptsNoAlertChannel: boolean;
-  private readonly unlock: WalletUnlock | undefined;
-  /** wallet-sdk serializes card-key generation across tabs with this (KeyringWriteOptions.lock): the wallet lock. */
+  private readonly backUpKeyringFn: BackUpKeyring | undefined;
+  /**
+   * wallet-sdk serializes card-key generation across tabs with this (KeyringWriteOptions.lock): the app lock, under the
+   * SDK's lock name mapped to one the app lock accepts (`appLockName`).
+   */
   private readonly keyringLock: KeyringLock;
 
   private observer: RequestObserver | undefined;
@@ -368,6 +387,11 @@ export class SdkCore implements WalletCore {
   private readonly logins = new Map<LoginRequestId, PendingLogin>();
   private readonly pendingWalletLogins = createInMemoryPendingWalletLoginStore();
   private recoveryOutcome: RecoveryState | undefined;
+  /**
+   * Recovery ids for which `finishRecovery` returned `confirm-card-loss` in this session: only for these is
+   * `acceptLossOfCardsSinceBackup` passed on (the holder was asked first).
+   */
+  private readonly cardLossAsked = new Set<string>();
   private seq = 0;
   /** Bumped on every change each stream's listeners hear about (see `watch`). */
   private readonly changes: Record<Stream, number> = { cards: 0, backup: 0, recovery: 0 };
@@ -405,8 +429,8 @@ export class SdkCore implements WalletCore {
     this.storage = guardedStorage(this.providers.storageProvider);
     this.store = new LocalStore(this.storage);
     this.acceptsNoAlertChannel = options.walletServiceAcceptsNoAlertChannel === true;
-    this.unlock = options.unlockWallet;
-    this.keyringLock = (name, fn) => this.lock.withLock(name, fn);
+    this.backUpKeyringFn = options.backUpKeyring;
+    this.keyringLock = (name, fn) => this.lock.withLock(appLockName(name), fn);
   }
 
   // ---- helpers ------------------------------------------------------------------------------------------------------
@@ -471,49 +495,16 @@ export class SdkCore implements WalletCore {
   }
 
   /**
-   * Runs `fn` inside the injected scoped unlock (a passkey prompt). Throws NotImplementedError, before any prompt, when
-   * no unlock was given (see `SdkCoreOptions.unlockWallet`).
+   * Marks every card whose key the service's keyring holds (`cardAddresses`, from a keyring sync) as in the backup.
+   * TODO(3.2): a card another device added (an address here with no card record) needs its public key and display
+   * fields to be listed; the sync result carries addresses only.
    */
-  private withUnlocked<T>(method: string, cardHash: string, fn: (w: UnlockedWalletScope) => Promise<T>): Promise<T> {
-    const unlock = this.unlock;
-    if (!unlock) {
-      throw new NotImplementedError(method, "3.1", "a scoped unlock (wallet-sdk keeps withUnlockedWallet out of its package exports)");
-    }
-    return unlock({ transport: this.transport, passkeyProvider: this.providers.passkeyProvider, storageProvider: this.storage, cardHash }, async (w) => {
-      if (w.cardHash !== cardHash) throw new Error("SdkCore: the unlock opened another wallet");
-      return fn(w);
-    });
-  }
-
-  /**
-   * Reconciles this device's keyring with the service's (wallet-sdk `syncKeyringWithService`: uploads card keys only
-   * this device holds, adopts a valid newer keyring) and marks every card whose key the service now holds as in the
-   * backup. Call under the wallet lock, inside an unlock. Throws on failure.
-   */
-  private async syncKeyring(w: UnlockedWalletScope): Promise<void> {
-    const synced = await syncKeyringWithService({
-      transport: this.transport,
-      cardHash: w.cardHash,
-      sessionToken: w.sessionToken,
-      storageProvider: this.storage,
-      decryptionKey: w.decryptionKey,
-    });
-    // TODO(3.2): a card another device added (an address here with no card record) needs its public key and display
-    // fields to be listed; the sync result carries addresses only.
-    const held = new Set(synced.cardAddresses.map(norm));
+  private async markInBackup(cardAddresses: readonly string[]): Promise<void> {
+    const held = new Set(cardAddresses.map(norm));
     const cards = await this.store.getCards();
     if (cards.some((c) => !c.inBackup && held.has(norm(c.address)))) {
       await this.store.setCards(cards.map((c) => (!c.inBackup && held.has(norm(c.address)) ? { ...c, inBackup: true } : c)));
       await this.emitBackup();
-    }
-  }
-
-  /** On unlock: syncs when the keyring is behind the service's or a card is not yet known to be in the backup. Best effort. */
-  private async syncOnUnlock(w: UnlockedWalletScope): Promise<void> {
-    try {
-      if (w.keyringBehindService || (await this.store.getCards()).some((c) => !c.inBackup)) await this.syncKeyring(w);
-    } catch (e) {
-      this.report(e);
     }
   }
 
@@ -664,8 +655,12 @@ export class SdkCore implements WalletCore {
   }
 
   private async verifyAll(): Promise<void> {
+    const added = await this.confirmRecoveredCards();
     const unchecked = (await this.store.getCards()).filter((c) => !this.statuses.has(c.id));
-    if (unchecked.length === 0) return;
+    if (unchecked.length === 0) {
+      if (added) await this.emitCards();
+      return;
+    }
     await Promise.all(unchecked.map((c) => this.verifyCard(c)));
     await this.emitCards();
   }
@@ -961,6 +956,8 @@ export class SdkCore implements WalletCore {
         const pending = await this.store.getPendingCard();
         if (pending && offerDigest(pending.offer) === offerDigest(invite.offer)) {
           const resumed = await this.resumeLocked(onProgress, { ...pending, holderName: displayName });
+          // Finished either way (the card was added, or the offer no longer passes): this invite is spent.
+          if (resumed.status === "ok" || resumed.status === "could-not-verify") this.invites.delete(inviteId);
           return resumed.status === "nothing-to-resume" ? { status: "failed", retryable: false, cause: "unknown" } : resumed;
         }
         throw new NotImplementedError(
@@ -1112,21 +1109,23 @@ export class SdkCore implements WalletCore {
    * The wallet was created but its card was not added. The wallet record and the pending card were written in the
    * hook, before the failure could happen (unless the failure was that write), so startup reads `unfinished` and the
    * accept resumes through `resumeAcceptInvite` (or the same invite again): the signed claim is resubmitted unchanged
-   * (`resubmitClaim`), or, when none was signed, the card is added with the key staged for this offer.
+   * (`resubmitClaim`) unless the card is already on chain. With no signed claim stored it cannot be resumed yet (see
+   * `addPendingCard`), so the result is not retryable.
    */
   private async claimFailure(failure: WalletCreatedClaimFailedError, pending: PendingCardRecord | undefined): Promise<AcceptInviteResult> {
-    let resumable = pending !== undefined;
+    // Resumable only if this device stored the signed claim for this wallet (the record, not the failure, is what a
+    // resume reads).
+    let canResume = false;
     try {
-      resumable = resumable && (await this.store.getPendingCard()) !== null && (await this.store.getWallet())?.cardHash === failure.cardHash;
+      const stored = pending !== undefined ? await this.store.getPendingCard() : null;
+      canResume = stored !== null && stored.claim !== null && stored.cardHash === failure.cardHash && (await this.store.getWallet())?.cardHash === failure.cardHash;
     } catch {
-      resumable = false;
+      canResume = false;
     }
     await this.emitCards();
     await this.emitBackup();
     const kind = classifyFailure(failure.cause);
     const cause = kind === "network" ? "network" : kind === "storage" ? "storage" : kind === "unknown" ? "unknown" : "service";
-    // Without a signed claim, resuming needs an unlock this build may not have.
-    const canResume = resumable && (failure.claimSubmission !== undefined || this.unlock !== undefined);
     return { status: "failed", retryable: canResume, cause };
   }
 
@@ -1179,7 +1178,14 @@ export class SdkCore implements WalletCore {
     return this.lock.withLock(WALLET_LOCK, () => this.resumeLocked(onProgress));
   }
 
-  /** Finishes the pending accept. Call under the wallet lock. */
+  /**
+   * Finishes the pending accept. Call under the wallet lock.
+   *
+   * A claim is not idempotent at the press, so a stored claim is resubmitted only when the card is not on chain yet (an
+   * earlier submission may have been taken with its answer lost). If the press refuses it, the offer is reviewed again:
+   * one that no longer passes (ended, revoked) clears the pending record (`could-not-verify`): the wallet stays, with no
+   * card. The chain must have said there is no card for that: an unreadable chain leaves the record for a later retry.
+   */
   private async resumeLocked(onProgress?: (progress: AcceptProgress) => void, given?: PendingCardRecord): Promise<ResumeAcceptResult> {
     const p = given ?? (await this.store.getPendingCard());
     if (!p) return { status: "nothing-to-resume" };
@@ -1188,26 +1194,35 @@ export class SdkCore implements WalletCore {
     const progress = this.progress(onProgress);
     progress.enter("creating-card");
     try {
-      let cardPublicKey: Uint8Array | null;
-      if (p.claim) {
-        cardPublicKey = base64UrlToBytes(p.claim.cardPubkey);
-        // A card already in the index was claimed; only the pending record was left behind.
-        if (!(await this.store.getCards()).some((c) => c.pubkey === p.claim?.cardPubkey)) {
-          // The identical signed claim (same key, same signature), through the SDK's own retry.
-          const failed = new WalletCreatedClaimFailedError(p.cardHash, null, p.pressBaseUrl, {
-            claimSubmission: p.claim.submission as unknown as OpenOfferClaimSubmission,
-            newCardPublicKey: cardPublicKey,
-          });
-          await failed.resubmitClaim(this.transport);
-        }
-      } else {
-        cardPublicKey = await this.addPendingCard(p);
-        if (!cardPublicKey) {
-          // The offer no longer passes review (ended, full, revoked): nothing to finish. The wallet stays, with no card.
+      if (!p.claim) {
+        // Throws NotImplementedError: adding the card needs the wallet unlocked (see addPendingCard).
+        this.addPendingCard(p);
+      }
+      const claim = p.claim as NonNullable<PendingCardRecord["claim"]>;
+      const cardPublicKey = base64UrlToBytes(claim.cardPubkey);
+      // A card already in the index was claimed; only the pending record was left behind.
+      if ((await this.store.getCards()).some((c) => c.pubkey === claim.cardPubkey)) return await this.finishCard(p, cardPublicKey, progress);
+      // The stored claim must be the one for this offer and this key (L2): never send a claim the record does not name.
+      if (!claimMatchesRecord(p)) return { status: "failed", retryable: false, cause: "unknown" };
+      const issued = await this.cardOnChain(keccak256(cardPublicKey));
+      if (issued === true) return await this.finishCard(p, cardPublicKey, progress);
+      try {
+        // The identical signed claim (same key, same signature), through the SDK's own retry.
+        const failed = new WalletCreatedClaimFailedError(p.cardHash, null, p.pressBaseUrl, {
+          claimSubmission: claim.submission as unknown as OpenOfferClaimSubmission,
+          newCardPublicKey: cardPublicKey,
+        });
+        await failed.resubmitClaim(this.transport);
+      } catch (e) {
+        // Refused (not unreachable), and the chain says there is no card: if the offer no longer passes, nothing is left
+        // to finish. The wallet stays, with no card.
+        if (classifyFailure(e) !== "network" && issued === false && (await this.offerStillPasses(p)) === false) {
+          this.report(e);
           await this.store.clearPendingCard();
           await this.emitCards();
           return { status: "could-not-verify" };
         }
+        throw e;
       }
       return await this.finishCard(p, cardPublicKey, progress);
     } catch (e) {
@@ -1215,8 +1230,8 @@ export class SdkCore implements WalletCore {
       this.report(e);
       const kind = classifyFailure(e);
       if (kind === "passkey-cancelled") return { status: "passkey-cancelled" };
-      // The pending record is unchanged (or now holds the signed claim), so resuming again is always safe. A press
-      // refusal reads as `unknown` (submitOpenOfferClaim throws a plain Error for any non-2xx).
+      // The pending record is unchanged, so resuming again is always safe (the chain is checked before any resubmit). A
+      // press refusal reads as `unknown` (submitOpenOfferClaim throws a plain Error for any non-2xx).
       const cause = kind === "network" || kind === "storage" || kind === "service" ? kind : "unknown";
       return { status: "failed", retryable: true, cause };
     } finally {
@@ -1224,29 +1239,44 @@ export class SdkCore implements WalletCore {
     }
   }
 
+  /** Whether the card at `address` is registered on chain: true / false, or null when the chain could not be read. */
+  private async cardOnChain(address: string): Promise<boolean | null> {
+    const chain = this.chain;
+    if (!chain) return null;
+    try {
+      const entry = await chain.context.rpc.getCardEntry(address);
+      return entry?.exists === true;
+    } catch (e) {
+      this.report(e);
+      return null;
+    }
+  }
+
+  /** The pending offer reviewed again: false if it ended or no longer passes review, null if that could not be checked. */
+  private async offerStillPasses(p: PendingCardRecord): Promise<boolean | null> {
+    const chain = this.chain;
+    if (!chain) return null;
+    const offer = p.offer as unknown as SignedOpenCardOffer;
+    try {
+      if (offer.expires_at !== null) {
+        const end = Date.parse(offer.expires_at);
+        if (Number.isNaN(end) || end <= this.now().getTime()) return false;
+      }
+      return (await reviewOpenOffer(offer, this.chainVerification(chain, p))).approved;
+    } catch (e) {
+      this.report(e);
+      return null;
+    }
+  }
+
   /**
-   * No claim was signed (the wallet service did not confirm the keyring with the card key): unlock and add the card
-   * with `acceptOpenOfferAndCountersign`, which reuses the key staged for this offer. Null if the offer no longer
-   * passes review.
+   * No claim was signed (the wallet service did not confirm the keyring with the card key). Adding the card needs the
+   * wallet unlocked inside wallet-sdk, and no scoped existing-wallet accept is exported yet. TODO(3.1): resume with it
+   * (it reuses the key staged for this offer), clearing the pending record if the offer no longer passes review.
    */
-  private async addPendingCard(p: PendingCardRecord): Promise<Uint8Array | null> {
-    const chain = this.needChain("resumeAcceptInvite");
-    return this.withUnlocked("resumeAcceptInvite", p.cardHash, async (w) => {
-      await this.syncOnUnlock(w);
-      const review = await reviewOpenOffer(p.offer as unknown as SignedOpenCardOffer, this.chainVerification(chain, p));
-      if (!review.approved) return null;
-      const signed = await acceptOpenOfferAndCountersign(review, {
-        transport: this.transport,
-        cardHash: w.cardHash,
-        sessionToken: w.sessionToken,
-        storageProvider: this.storage,
-        decryptionKey: w.decryptionKey,
-        lock: this.keyringLock,
-      });
-      await this.store.setPendingCard({ ...p, claim: { submission: signed.claimSubmission as unknown as Record<string, unknown>, cardPubkey: bytesToBase64Url(signed.newCardPublicKey) } });
-      await submitOpenOfferClaim(this.transport, { baseUrl: p.pressBaseUrl }, signed.claimSubmission);
-      return signed.newCardPublicKey;
-    });
+  private addPendingCard(p: PendingCardRecord): never {
+    void p;
+    throw new NotImplementedError("resumeAcceptInvite", "3.1", "a scoped existing-wallet accept in wallet-sdk (to add the card when no claim was signed)");
   }
 
   /** Maps a failed accept. A passkey outcome counts only if nothing was created on this device yet. */
@@ -1419,10 +1449,22 @@ export class SdkCore implements WalletCore {
       const wallet = await this.store.getWallet();
       if (!wallet) return { status: "failed", retryable: false };
       if ((await this.store.getCards()).every((c) => c.inBackup)) return { status: "saved" };
+      const backUpKeyring = this.backUpKeyringFn;
+      if (!backUpKeyring) {
+        // TODO(3.1): once the pinned wallet-sdk has backUpKeyring (membership_card_protocol PR 78), call it here:
+        // backUpKeyring({ transport, passkeyProvider, storageProvider, cardHash }), then mark result.cardAddresses.
+        throw new NotImplementedError("completeBackup", "3.1", "wallet-sdk backUpKeyring (membership_card_protocol PR 78)");
+      }
       try {
-        // Unlock (a passkey prompt), then reconcile the keyrings: the keys of older cards are uploaded, and every card
-        // the service's keyring now holds is marked as in the backup.
-        await this.withUnlocked("completeBackup", wallet.cardHash, (w) => this.syncKeyring(w));
+        // wallet-sdk unlocks (a passkey prompt) and reconciles the keyrings inside its own scope: the keys of older
+        // cards are uploaded. Only the public result is read: every card the service's keyring now holds is marked.
+        const result = await backUpKeyring({
+          transport: this.transport,
+          passkeyProvider: this.providers.passkeyProvider,
+          storageProvider: this.storage,
+          cardHash: wallet.cardHash,
+        });
+        await this.markInBackup(Array.isArray(result?.cardAddresses) ? result.cardAddresses.filter((a): a is string => typeof a === "string") : []);
       } catch (e) {
         if (isNotImplementedError(e)) throw e;
         this.report(e);
@@ -1545,12 +1587,13 @@ export class SdkCore implements WalletCore {
   }
 
   async finishRecovery(options?: FinishRecoveryOptions): Promise<FinishRecoveryResult> {
-    const acceptLossOfCardsSinceBackup = options?.acceptLossOfCardsSinceBackup === true;
     if (!(await this.store.getRecovery())) return { status: "no-recovery" };
     return this.lock.withLock(WALLET_LOCK, async () => {
       // Read again under the lock: another tab may have finished it.
       const rec = await this.store.getRecovery();
       if (!rec) return { status: "no-recovery" };
+      // Honoured only once this recovery returned `confirm-card-loss` here: the holder was asked before agreeing.
+      const acceptLossOfCardsSinceBackup = options?.acceptLossOfCardsSinceBackup === true && this.cardLossAsked.has(rec.recoveryId);
       // What this core cannot do is refused before anything is sent, so a key is never released only to go unused.
       const chain = this.needChain("finishRecovery");
       const walletAppCard = this.needAppCard("finishRecovery");
@@ -1604,8 +1647,11 @@ export class SdkCore implements WalletCore {
         });
         // The card index from the recovered keyring's card keys (the backup's, merged with the account's current
         // keyring): each is in the keyring the service now holds.
-        await this.store.setCards(await this.recoveredCards(recovered.cardKeys, chain));
+        const { cards: recoveredCards, unconfirmed } = await this.recoveredCards(recovered.cardKeys, chain);
+        await this.store.setCards(recoveredCards);
+        await this.store.setUnconfirmedCards(unconfirmed);
         await this.store.clearRecovery();
+        this.cardLossAsked.delete(rec.recoveryId);
         this.recoveryOutcome = { kind: "recovered" };
         await this.emitRecovery();
         await this.emitBackup();
@@ -1623,7 +1669,10 @@ export class SdkCore implements WalletCore {
           const k = e as RecoveryKeyringError;
           // The current keyring is intact but does not open with this backup's key: recovering now loses the cards
           // added since the backup. The holder decides (finishRecovery with acceptLossOfCardsSinceBackup).
-          if (k.code === "current_keyring_unreadable") return { status: "confirm-card-loss" };
+          if (k.code === "current_keyring_unreadable") {
+            this.cardLossAsked.add(rec.recoveryId);
+            return { status: "confirm-card-loss" };
+          }
           this.report(e);
           return { status: "failed", retryable: k.retryable === true };
         }
@@ -1636,37 +1685,80 @@ export class SdkCore implements WalletCore {
   }
 
   /**
-   * Card records for the recovered card keys. Display fields are read from each card's chain entry where that works.
+   * Card records for the recovered card keys that are cards: a keyring also holds keys that never became one (a key
+   * staged for an offer that was never claimed), so a key is listed only once the chain has a card for its address.
+   * Keys whose chain entry could not be read go to `unconfirmed` (public keys and addresses only) and are checked
+   * again by `verifyAll`. Display fields are read from each card's chain entry where that works.
    * TODO(3.2): the holder name (local only, SG-5) and the issuer are not recoverable yet, and "Holder since" shows the
    * recovery time. A record this device already had for the same card is kept (with its name).
+   * TODO(L4): there is no path to rebuild the index from the keyring later (reading it needs the wallet unlocked inside
+   * wallet-sdk); a key the chain says is no card is dropped from the index, never from the keyring.
    */
-  private async recoveredCards(keys: readonly RecoveredCardKey[], chain: ChainReader): Promise<CardRecord[]> {
+  private async recoveredCards(keys: readonly RecoveredCardKey[], chain: ChainReader): Promise<{ cards: CardRecord[]; unconfirmed: UnconfirmedCard[] }> {
     const existing = new Map((await this.store.getCards()).map((c) => [c.id, c] as const));
-    const out: CardRecord[] = [];
+    const cards: CardRecord[] = [];
+    const unconfirmed: UnconfirmedCard[] = [];
     for (const k of keys) {
       const address = keccak256(k.publicKey);
       if (norm(address) !== norm(k.cardAddress)) continue; // the SDK checked this; a mismatch is never listed
       const pubkey = bytesToBase64Url(k.publicKey);
-      const id = localId("c", pubkey);
-      const had = existing.get(id);
+      const had = existing.get(localId("c", pubkey));
       if (had) {
-        out.push({ ...had, inBackup: true });
+        cards.push({ ...had, inBackup: true });
         continue;
       }
-      let display = { communityName: "", typeLabel: "" };
-      let hasServices = false;
-      try {
-        const face = await readCard(pubkey, chain.context);
-        if (face) {
-          display = cardDisplay(face.policy, face.fields);
-          hasServices = (await effectivePreferredServices(face.fields, chain.context)).length > 0;
-        }
-      } catch {
-        // best effort: the card is listed either way, and its status check reads the chain again
+      const issued = await this.cardOnChain(address);
+      if (issued === false) continue; // a key with no card (for example one staged for an offer never claimed)
+      if (issued === null) {
+        unconfirmed.push({ pubkey, address });
+        continue;
       }
-      out.push({ v: 1, id, pubkey, address, holderName: "", ...display, issuerPubkey: null, hasServices, acceptedAt: this.iso(), notify: false, inBackup: true });
+      cards.push(await this.recoveredRecord(pubkey, address, chain));
     }
-    return out;
+    return { cards, unconfirmed };
+  }
+
+  /** A new card record for a recovered card key the chain has a card for. Display fields best effort. */
+  private async recoveredRecord(pubkey: string, address: string, chain: ChainReader): Promise<CardRecord> {
+    let display = { communityName: "", typeLabel: "" };
+    let hasServices = false;
+    try {
+      const face = await readCard(pubkey, chain.context);
+      if (face) {
+        display = cardDisplay(face.policy, face.fields);
+        hasServices = (await effectivePreferredServices(face.fields, chain.context)).length > 0;
+      }
+    } catch {
+      // best effort: the card is listed either way, and its status check reads the chain again
+    }
+    return { v: 1, id: localId("c", pubkey), pubkey, address, holderName: "", ...display, issuerPubkey: null, hasServices, acceptedAt: this.iso(), notify: false, inBackup: true };
+  }
+
+  /**
+   * Checks the recovered keys whose chain entry could not be read at recovery again: a card is added to the index, a
+   * key with no card is dropped, one still unreadable stays. True if the index changed.
+   */
+  private async confirmRecoveredCards(): Promise<boolean> {
+    const chain = this.chain;
+    if (!chain || (await this.store.getUnconfirmedCards()).length === 0) return false;
+    return this.lock.withLock(WALLET_LOCK, async () => {
+      const waiting = await this.store.getUnconfirmedCards();
+      const keep: UnconfirmedCard[] = [];
+      const add: CardRecord[] = [];
+      for (const u of waiting) {
+        if (norm(keccak256(base64UrlToBytes(u.pubkey))) !== norm(u.address)) continue;
+        const issued = await this.cardOnChain(u.address);
+        if (issued === null) keep.push(u);
+        else if (issued) add.push(await this.recoveredRecord(u.pubkey, u.address, chain));
+      }
+      if (add.length > 0) {
+        const cards = await this.store.getCards();
+        const have = new Set(cards.map((c) => c.id));
+        await this.store.setCards([...cards, ...add.filter((c) => !have.has(c.id))]);
+      }
+      if (keep.length !== waiting.length) await this.store.setUnconfirmedCards(keep);
+      return add.length > 0;
+    });
   }
 
   // ---- Support ------------------------------------------------------------------------------------------------------
@@ -1680,7 +1772,8 @@ export class SdkCore implements WalletCore {
 /** Every method or branch that throws `NotImplementedError` today, for the docs and the contract-suite run. */
 export const NOT_IMPLEMENTED = [
   "acceptInvite (existing wallet)",
-  "completeBackup and resumeAcceptInvite where an unlock is needed, unless SdkCoreOptions.unlockWallet is given (wallet-sdk does not export withUnlockedWallet)",
+  "completeBackup (until wallet-sdk ships backUpKeyring, membership_card_protocol PR 78, unless SdkCoreOptions.backUpKeyring is given)",
+  "resumeAcceptInvite when no claim was signed (needs a scoped existing-wallet accept in wallet-sdk)",
   "acceptInvite (new wallet, unless walletServiceAcceptsNoAlertChannel: plan step D14 in the wallet service)",
   "acceptInvite (while a recovery waits on this device)",
   "listServices, getOthersCard, reviewInvite, acceptInvite, openLoginRequest, finishRecovery (without a ChainReader: needChain)",

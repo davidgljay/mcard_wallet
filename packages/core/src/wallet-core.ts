@@ -689,9 +689,11 @@ export interface WalletCore {
 
   /**
    * Finishes an accept that stopped after the wallet was set up (`StartupState` `unfinished`, or a `failed` accept):
-   * resubmits the card's signed claim unchanged, or, when no claim was signed yet, adds the card with the same card key.
-   * Never sets up a second wallet. Screens: C0 / J4S (resume), J5.
-   * SDK under it: `WalletCreatedClaimFailedError.resubmitClaim`; `acceptOpenOfferAndCountersign` after an unlock.
+   * finishes the card if the chain already has it, otherwise resubmits the card's signed claim unchanged; when no claim
+   * was signed yet, adds the card with the same card key. `could-not-verify`: the press refused the claim and the offer
+   * no longer passes review, so the unfinished card is dropped (the wallet stays). Never sets up a second wallet.
+   * Screens: C0 / J4S (resume), J5.
+   * SDK under it: `WalletCreatedClaimFailedError.resubmitClaim`; a scoped existing-wallet accept (not in wallet-sdk yet).
    */
   resumeAcceptInvite(onProgress?: (progress: AcceptProgress) => void): Promise<ResumeAcceptResult>;
 
@@ -758,7 +760,7 @@ export interface WalletCore {
    * Brings an `incomplete` passkey backup up to date: asks the phone to confirm (passkey prompt), then makes sure the
    * wallet service holds every card key this device has. Resolves `saved` straight away when nothing is missing.
    * Screens: S2 (incomplete backup).
-   * SDK under it: an unlock, then `wallet-sdk.syncKeyringWithService`.
+   * SDK under it: `wallet-sdk.backUpKeyring` (a scoped unlock and `syncKeyringWithService`, inside the SDK).
    */
   completeBackup(): Promise<CompleteBackupResult>;
 

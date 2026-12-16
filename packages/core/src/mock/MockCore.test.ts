@@ -106,6 +106,19 @@ describe("MockCore links and failures", () => {
     expect(await c.getStartupState()).toEqual({ wallet: "ready", cardCount: 1 });
     expect(await c.resumeAcceptInvite()).toEqual({ status: "nothing-to-resume" });
   });
+  it("the same invite again while its accept is unfinished resumes it (like SdkCore), with the name given now", async () => {
+    const c = make({ scenario: "new-person", failures: { acceptInvite: "unfinished" } });
+    const r = await c.reviewInvite("mock://invite/ok");
+    if (r.status !== "ok") throw new Error("x");
+    expect((await c.acceptInvite(r.invite.id, { displayName: "Lena Ortiz" })).status).toBe("failed");
+    const steps: string[] = [];
+    const again = await c.acceptInvite(r.invite.id, { displayName: "Lena O." }, (p) => steps.push(p.step));
+    if (again.status !== "ok") throw new Error(again.status);
+    expect(again.card.face.holderName).toBe("Lena O.");
+    expect(steps).toEqual(["creating-card", "checking-with-community", "done"]);
+    expect(await c.getStartupState()).toEqual({ wallet: "ready", cardCount: 1 });
+    expect(await c.resumeAcceptInvite()).toEqual({ status: "nothing-to-resume" });
+  });
   it("completeBackup: saved when nothing is missing; no backup to complete fails", async () => {
     const c = make({ scenario: "has-cards" });
     expect(await c.completeBackup()).toEqual({ status: "saved" });

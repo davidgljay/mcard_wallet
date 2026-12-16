@@ -21,6 +21,7 @@ export const STORE_KEYS = {
   recovery: `${PREFIX}recovery`,
   dismissedRecoveries: `${PREFIX}dismissed-recoveries`,
   pendingCard: `${PREFIX}pending-card`,
+  unconfirmedCards: `${PREFIX}unconfirmed-cards`,
 } as const;
 
 /** This device's wallet, written once setup (or recovery) has finished. */
@@ -85,6 +86,15 @@ export interface PendingCardRecord {
   /** Set once the claim is signed: what is resubmitted, unchanged. `null` while no claim was signed. */
   readonly claim: { readonly submission: Record<string, unknown>; readonly cardPubkey: string } | null;
   readonly startedAt: string;
+}
+
+/**
+ * A recovered card key whose chain entry could not be read when the wallet was recovered: listed as a card only once
+ * the chain shows one for it (SdkCore `verifyAll`). Public: the key's public key (base64url) and its address.
+ */
+export interface UnconfirmedCard {
+  readonly pubkey: string;
+  readonly address: string;
 }
 
 /** A recovery started on this device (S2X), between `initiateRecovery` and `recoverWallet`. */
@@ -208,6 +218,17 @@ export class LocalStore {
   }
   clearPendingCard(): Promise<void> {
     return this.storage.delete(STORE_KEYS.pendingCard);
+  }
+
+  async getUnconfirmedCards(): Promise<UnconfirmedCard[]> {
+    const v = await this.read(STORE_KEYS.unconfirmedCards);
+    if (!Array.isArray(v)) return [];
+    return v.map(obj).filter((o): o is Record<string, unknown> => o !== null && isStr(o.pubkey) && isStr(o.address)).map((o) => ({ pubkey: o.pubkey as string, address: o.address as string }));
+  }
+  /** Writes the list, or removes the record when it is empty. */
+  setUnconfirmedCards(cards: readonly UnconfirmedCard[]): Promise<void> {
+    if (cards.length === 0) return this.storage.delete(STORE_KEYS.unconfirmedCards);
+    return this.write(STORE_KEYS.unconfirmedCards, cards.map((c) => ({ pubkey: c.pubkey, address: c.address })));
   }
 
   async getDismissedRecoveries(): Promise<string[]> {
