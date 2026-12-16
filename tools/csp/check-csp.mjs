@@ -153,9 +153,14 @@ async function browserCheck(dist, chrome, paths) {
     if (probe.result.value !== "undefined") problems.push("negative control failed: an injected inline script ran, so the CSP is not being enforced");
     ws.close();
   } finally {
+    // kill() only sends the signal: wait for Chrome to exit, or its last writes to the
+    // profile race the removal (ENOTEMPTY in CI). Retries cover child processes that
+    // outlive the browser by a moment.
+    const exited = proc.exitCode !== null || proc.signalCode !== null ? Promise.resolve() : new Promise((r) => proc.once("exit", r));
     proc.kill("SIGKILL");
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 5000).unref())]);
     server.close();
-    rmSync(profile, { recursive: true, force: true });
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
   return problems;
 }
