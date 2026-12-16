@@ -15,7 +15,7 @@ import { bytesToJson } from "./encoding";
 import { NotImplementedError, SdkCoreConfigError } from "./errors";
 import { STORE_KEYS } from "./localStore";
 import { APP_LOCK_NAME_SHAPE, appLockName } from "./lockName";
-import { SdkCore, type BackUpKeyring, type ChainReader, type SdkCoreOptions, type SdkProviders } from "./SdkCore";
+import { SdkCore, type ChainReader, type SdkCoreOptions, type SdkProviders } from "./SdkCore";
 import {
   createFakeNetwork,
   fakeChain,
@@ -646,20 +646,13 @@ describe("SdkCore recovery", () => {
 });
 
 describe("SdkCore backup status (H1)", () => {
-  it("a card accepted now is in the backup ('saved'); an older record stays 'incomplete' until a sync confirms it", async () => {
+  /**
+   * A wallet with one card accepted by an earlier version: its record has no inBackup, and its key never reached the
+   * service, whose keyring is still the one setup uploaded (the backup's). This device's cached keyring holds the key.
+   */
+  async function legacyWallet() {
     const world = newWorld();
     const d = await withCard(world, hostOffer(world.services, world.chain).hostedLink);
-    expect(storedCards(d).map((c) => (c as unknown as { inBackup: boolean }).inBackup)).toEqual([true]);
-    expect((await d.core.getBackupStatus()).passkeyBackup).toBe("saved");
-    // Nothing to bring up to date: no prompt.
-    const auth = d.auth as FakeAuthenticator;
-    const asserts = () => auth.calls.filter((c) => c.op === "assert").length;
-    const before = asserts();
-    expect(await d.core.completeBackup()).toEqual({ status: "saved" });
-    expect(asserts()).toBe(before);
-
-    // A card an earlier version accepted: its record has no inBackup, and its key never reached the service, whose
-    // keyring is still the one setup uploaded (the backup's).
     const acct = world.services.accounts.values().next().value as FakeAccount;
     const backupKeyringId = (acct.backupBlobs.get(acct.backups[0] as string) as { keyringId: string }).keyringId;
     acct.keyringId = backupKeyringId;
@@ -669,70 +662,158 @@ describe("SdkCore backup status (H1)", () => {
       return rest;
     });
     d.storage.store.set(STORE_KEYS.cards, new TextEncoder().encode(JSON.stringify(legacy)));
-    expect((await d.core.getBackupStatus()).passkeyBackup).toBe("incomplete");
+    const auth = d.auth as FakeAuthenticator;
+    const asserts = () => auth.calls.filter((c) => c.op === "assert").length;
+    const inBackup = () => storedCards(d).map((c) => (c as unknown as { inBackup?: boolean }).inBackup === true);
+    const card = storedCards(d)[0] as { id: string; address: string };
+    return { world, d, acct, auth, asserts, inBackup, card, backupKeyringId };
+  }
 
-    // Until the pinned wallet-sdk has backUpKeyring the sync cannot run: typed, naming it, before any prompt or request.
+  /** The card addresses the service's current keyring holds, opened with the wallet's decryption key. */
+  const serviceKeyringAddresses = (world: ReturnType<typeof newWorld>, acct: FakeAccount, auth: FakeAuthenticator) => {
+    const { decryptionKey } = secretsOf(world, acct, auth);
+    return decryptKeyring(base64UrlToBytes(world.services.keyrings.get(acct.keyringId) as string), decryptionKey).map((e) => e.cardAddress);
+  };
+
+  it("a card accepted now is in the backup ('saved'); an older record stays 'incomplete' until backUpKeyring syncs it", async () => {
+    const world = newWorld();
+    const d = await withCard(world, hostOffer(world.services, world.chain).hostedLink);
+    expect(storedCards(d).map((c) => (c as unknown as { inBackup: boolean }).inBackup)).toEqual([true]);
+    expect((await d.core.getBackupStatus()).passkeyBackup).toBe("saved");
+    // Nothing to bring up to date: no prompt, no request.
+    const auth = d.auth as FakeAuthenticator;
+    const before = auth.calls.filter((c) => c.op === "assert").length;
     const calls = world.services.calls.length;
-    const err = await d.core.completeBackup().catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(NotImplementedError);
-    expect((err as NotImplementedError).message).toMatch(/backUpKeyring \(membership_card_protocol PR 78\)/);
-    expect(asserts()).toBe(before);
+    expect(await d.core.completeBackup()).toEqual({ status: "saved" });
+    expect(auth.calls.filter((c) => c.op === "assert").length).toBe(before);
     expect(world.services.calls.length).toBe(calls);
-    expect((await d.core.getBackupStatus()).passkeyBackup).toBe("incomplete");
 
-    // With a backUpKeyring-shaped function (public result only): it is called once, with no key material, and every card
-    // whose address the service's keyring now holds is marked as in the backup.
-    const card = storedCards(d)[0] as { address: string };
-    const seen: Record<string, unknown>[] = [];
-    const backUpKeyring: BackUpKeyring = async (opts) => {
-      seen.push(opts as unknown as Record<string, unknown>);
-      return { outcome: "uploaded", keyringId: "k1", cardAddresses: [acct.cardHash, card.address] };
-    };
-    const same = await device(world, { passkeys: auth, storage: d.storage, options: { backUpKeyring } });
-    expect(await same.core.completeBackup()).toEqual({ status: "saved" });
-    expect(seen).toHaveLength(1);
-    expect(Object.keys(seen[0] as object).sort()).toEqual(["cardHash", "passkeyProvider", "storageProvider", "transport"]);
-    expect((seen[0] as { cardHash: string }).cardHash).toBe(acct.cardHash);
-    expect(storedCards(same).map((c) => (c as unknown as { inBackup: boolean }).inBackup)).toEqual([true]);
-    expect((await same.core.getBackupStatus()).passkeyBackup).toBe("saved");
-    expect(same.errors).toEqual([]);
+    const w = await legacyWallet();
+    expect((await w.d.core.getBackupStatus()).passkeyBackup).toBe("incomplete");
+    expect(serviceKeyringAddresses(w.world, w.acct, w.auth)).not.toContain(w.card.address);
+    const putsBefore = w.world.services.keyringPuts.length;
+    const assertsBefore = w.asserts();
+    // wallet-sdk's backUpKeyring runs for real: one passkey prompt, then one keyring-only PUT of the merged keyring.
+    expect(await w.d.core.completeBackup()).toEqual({ status: "saved" });
+    expect(w.asserts()).toBe(assertsBefore + 1);
+    expect(w.world.services.keyringPuts.slice(putsBefore)).toEqual([{ cardHash: w.acct.cardHash, kind: "keyring-only", status: 200 }]);
+    expect(serviceKeyringAddresses(w.world, w.acct, w.auth)).toEqual(expect.arrayContaining([w.acct.cardHash, w.card.address]));
+    expect(w.inBackup()).toEqual([true]);
+    expect((await w.d.core.getBackupStatus()).passkeyBackup).toBe("saved");
+    expect(w.d.errors).toEqual([]);
+    // Now in sync: nothing left to do, no prompt.
+    expect(await w.d.core.completeBackup()).toEqual({ status: "saved" });
+    expect(w.asserts()).toBe(assertsBefore + 1);
   });
 
   it("a card whose key the service's keyring still lacks after the sync stays not backed up", async () => {
-    const world = newWorld();
-    const d = await withCard(world, hostOffer(world.services, world.chain).hostedLink);
-    const acct = world.services.accounts.values().next().value as FakeAccount;
-    // Two older cards: the sync brings the first one's key into the service's keyring; this device no longer had the
-    // second one's, so the service's keyring still lacks it.
-    const [first] = storedCards(d) as unknown as Record<string, unknown>[];
+    const w = await legacyWallet();
+    // A second older card whose key this device no longer has: the sync cannot bring it into the service's keyring.
+    const [first] = storedCards(w.d) as unknown as Record<string, unknown>[];
     const lost = mlDsa44GenerateKeypair().publicKey;
     const second = { ...first, id: "c-second", pubkey: bytesToBase64Url(lost), address: keccak256(lost) };
-    d.storage.store.set(STORE_KEYS.cards, new TextEncoder().encode(JSON.stringify([first, second].map((c) => ({ ...c, inBackup: false })))));
-    const backUpKeyring: BackUpKeyring = async () => ({ outcome: "uploaded", keyringId: "k1", cardAddresses: [acct.cardHash, (first as { address: string }).address] });
-    const same = await device(world, { passkeys: d.auth, storage: d.storage, options: { backUpKeyring } });
-    expect(await same.core.completeBackup()).toEqual({ status: "failed", retryable: false });
-    expect(storedCards(same).map((c) => [c.id, (c as unknown as { inBackup: boolean }).inBackup])).toEqual([
-      [(first as { id: string }).id, true],
+    w.d.storage.store.set(STORE_KEYS.cards, new TextEncoder().encode(JSON.stringify([first, second].map((c) => ({ ...c, inBackup: false })))));
+    expect(await w.d.core.completeBackup()).toEqual({ status: "failed", retryable: false });
+    // The first card's key did reach the service, so that one is marked; the second is not.
+    expect(serviceKeyringAddresses(w.world, w.acct, w.auth)).toContain(w.card.address);
+    expect(serviceKeyringAddresses(w.world, w.acct, w.auth)).not.toContain(second.address);
+    expect(storedCards(w.d).map((c) => [c.id, (c as unknown as { inBackup: boolean }).inBackup])).toEqual([
+      [w.card.id, true],
       ["c-second", false],
     ]);
-    expect((await same.core.getBackupStatus()).passkeyBackup).toBe("incomplete");
+    expect((await w.d.core.getBackupStatus()).passkeyBackup).toBe("incomplete");
   });
 
   it("a dismissed prompt while completing the backup changes nothing", async () => {
-    const world = newWorld();
-    const d = await withCard(world, hostOffer(world.services, world.chain).hostedLink);
-    const legacy = storedCards(d).map((c) => ({ ...c, inBackup: false }));
-    d.storage.store.set(STORE_KEYS.cards, new TextEncoder().encode(JSON.stringify(legacy)));
-    // backUpKeyring rejects as the browser's prompt does when the person dismisses it.
-    const backUpKeyring: BackUpKeyring = async () => {
-      const e = new Error("The operation either timed out or was not allowed.");
-      e.name = "NotAllowedError";
-      throw e;
+    const w = await legacyWallet();
+    // The same device, whose passkey prompt the person dismisses (as the browser reports it).
+    const dismissed: PasskeyProvider & Partial<FakeAuthenticator> = {
+      register: (c, o) => w.auth.register(c, o),
+      assert: async () => {
+        const e = new Error("The operation either timed out or was not allowed.");
+        e.name = "NotAllowedError";
+        throw e;
+      },
     };
-    const same = await device(world, { passkeys: d.auth, storage: d.storage, options: { backUpKeyring } });
+    const same = await device(w.world, { passkeys: dismissed, storage: w.d.storage });
+    const puts = w.world.services.keyringPuts.length;
     expect(await same.core.completeBackup()).toEqual({ status: "passkey-cancelled" });
-    expect(storedCards(same).map((c) => (c as unknown as { inBackup: boolean }).inBackup)).toEqual([false]);
+    expect(w.world.services.keyringPuts.length).toBe(puts);
+    expect(w.acct.keyringId).toBe(w.backupKeyringId);
+    expect(w.inBackup()).toEqual([false]);
     expect((await same.core.getBackupStatus()).passkeyBackup).toBe("incomplete");
+  });
+
+  it("a wallet service that is down (KeyringSyncError upload_failed): retryable, nothing marked; trying again saves", async () => {
+    const w = await legacyWallet();
+    w.world.services.failKeyringOnlyPuts = 1;
+    expect(await w.d.core.completeBackup()).toEqual({ status: "failed", retryable: true });
+    expect(w.d.errors.map((e) => [(e as Error).name, (e as { code?: string }).code])).toEqual([["KeyringSyncError", "upload_failed"]]);
+    expect(w.acct.keyringId).toBe(w.backupKeyringId);
+    expect(w.inBackup()).toEqual([false]);
+    expect((await w.d.core.getBackupStatus()).passkeyBackup).toBe("incomplete");
+    expect(await w.d.core.completeBackup()).toEqual({ status: "saved" });
+    expect(w.inBackup()).toEqual([true]);
+  });
+
+  it("a keyring that keeps moving (KeyringSyncError stale_keyring): retryable, nothing marked", async () => {
+    const w = await legacyWallet();
+    const { decryptionKey } = secretsOf(w.world, w.acct, w.auth);
+    // Before every keyring-only PUT another device replaces the keyring with one that opens under the same key (the
+    // backup's entries, encrypted afresh), so every merge is stale again.
+    const replace = () => {
+      const entries = decryptKeyring(base64UrlToBytes(w.world.services.keyrings.get(w.backupKeyringId) as string), decryptionKey);
+      const blob = encryptKeyring(entries, decryptionKey);
+      w.acct.keyringId = keccak256(blob);
+      w.world.services.keyrings.set(w.acct.keyringId, bytesToBase64Url(blob));
+      w.world.services.beforeKeyringOnlyPut = replace;
+    };
+    w.world.services.beforeKeyringOnlyPut = replace;
+    const puts = w.world.services.keyringPuts.length;
+    expect(await w.d.core.completeBackup()).toEqual({ status: "failed", retryable: true });
+    w.world.services.beforeKeyringOnlyPut = undefined;
+    expect(w.d.errors.map((e) => [(e as Error).name, (e as { code?: string }).code])).toEqual([["KeyringSyncError", "stale_keyring"]]);
+    // The first PUT and every merge after it were refused as stale; none landed.
+    const tried = w.world.services.keyringPuts.slice(puts);
+    expect(tried.length).toBeGreaterThan(1);
+    expect(tried.every((p) => p.kind === "keyring-only" && p.status === 409)).toBe(true);
+    expect(w.inBackup()).toEqual([false]);
+  });
+
+  it("the wallet key changed under this device (KeyringSyncError wallet_key_changed): retryable, nothing marked", async () => {
+    const w = await legacyWallet();
+    // Another device replaces the keyring with one that does not open under this device's decryption key.
+    w.world.services.beforeKeyringOnlyPut = () => {
+      const other = new Uint8Array(32).fill(7);
+      const blob = encryptKeyring([], other);
+      w.acct.keyringId = keccak256(blob);
+      w.world.services.keyrings.set(w.acct.keyringId, bytesToBase64Url(blob));
+    };
+    expect(await w.d.core.completeBackup()).toEqual({ status: "failed", retryable: true });
+    expect(w.d.errors.map((e) => [(e as Error).name, (e as { code?: string }).code])).toEqual([["KeyringSyncError", "wallet_key_changed"]]);
+    expect(w.inBackup()).toEqual([false]);
+  });
+
+  it("a service that serves the wrong keyring (KeyringSyncError server_mismatch): not retryable, nothing marked", async () => {
+    const w = await legacyWallet();
+    // GET /keyrings/{id} answers with bytes that do not hash to the id asked for.
+    const { decryptionKey } = secretsOf(w.world, w.acct, w.auth);
+    w.world.services.keyrings.set(w.backupKeyringId, bytesToBase64Url(encryptKeyring([], decryptionKey)));
+    const puts = w.world.services.keyringPuts.length;
+    expect(await w.d.core.completeBackup()).toEqual({ status: "failed", retryable: false });
+    expect(w.d.errors.map((e) => [(e as Error).name, (e as { code?: string }).code])).toEqual([["KeyringSyncError", "server_mismatch"]]);
+    expect(w.world.services.keyringPuts.length).toBe(puts);
+    expect(w.inBackup()).toEqual([false]);
+  });
+
+  it("a device the service no longer knows (DeviceAccessError not_found): not retryable, no prompt, nothing marked", async () => {
+    const w = await legacyWallet();
+    w.acct.deviceCredentialId = "another-device";
+    const asserts = w.asserts();
+    expect(await w.d.core.completeBackup()).toEqual({ status: "failed", retryable: false });
+    expect(w.d.errors.map((e) => [(e as Error).name, (e as { code?: string }).code])).toEqual([["DeviceAccessError", "not_found"]]);
+    expect(w.asserts()).toBe(asserts);
+    expect(w.inBackup()).toEqual([false]);
   });
 });
 

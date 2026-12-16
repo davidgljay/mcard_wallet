@@ -1,5 +1,6 @@
-import { IndexedDBStorageProvider, WebAuthnPasskeyProvider, WebCryptoSecureKeyProvider } from "@membership-card-protocol/sdk-providers-web";
+import { IndexedDBStorageProvider, WebCryptoSecureKeyProvider } from "@membership-card-protocol/sdk-providers-web";
 import type { SdkProviders } from "./sdk-providers";
+import { createWebPasskeyProvider } from "./sdk-providers-web-core";
 
 /** IndexedDB namespace for everything the wallet stores in this browser. */
 const STORAGE_NAMESPACE = "mcard-wallet";
@@ -22,7 +23,7 @@ export function createSdkProviders(): SdkProviders {
   shared ??= {
     storageProvider: new IndexedDBStorageProvider(STORAGE_NAMESPACE),
     secureKeyProvider: new WebCryptoSecureKeyProvider(),
-    passkeyProvider: new WebAuthnPasskeyProvider({ rpName: "My Cards", userName: "My Cards" }),
+    passkeyProvider: createWebPasskeyProvider(),
     keyProtection: "software",
     storageDurability: async () => {
       const storage = navigatorStorage();

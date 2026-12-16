@@ -37,6 +37,7 @@ import {
 } from "@membership-card-protocol/app-sdk";
 import {
   acceptOpenOfferAndCountersign,
+  backUpKeyring,
   cancelRecoveryFromDevice,
   createInMemoryPendingWalletLoginStore,
   fetchAndValidateLoginRequest,
@@ -70,7 +71,6 @@ import {
   type OpenOfferClaimSubmission,
   type RecoveredCardKey,
   type RecoveryIds,
-  type UnlockOptions,
   type ValidatedLoginRequest,
 } from "@membership-card-protocol/wallet-sdk";
 import { effectivePreferredServices, type ChainContext, type WalletRegistrationToken } from "@membership-card-protocol/verifier";
@@ -164,23 +164,6 @@ export interface WalletLock {
   withLock<T>(name: string, fn: () => Promise<T> | T): Promise<T>;
 }
 
-/**
- * What wallet-sdk's `backUpKeyring` returns (membership_card_protocol PR 78): public data only, the sync's outcome, the
- * keyring id and the card addresses the service's keyring now holds. The unlock and the keys stay inside the call.
- */
-export interface KeyringBackupResult {
-  readonly outcome: "in_sync" | "adopted" | "uploaded";
-  readonly keyringId: string;
-  readonly cardAddresses: readonly string[];
-}
-
-/**
- * wallet-sdk's `backUpKeyring`: unlocks with this device's passkey, brings the service's keyring up to date with this
- * device's (every card key this device holds ends up in it) and wipes everything when it settles. It returns public
- * data only, so the app may pass it in.
- */
-export type BackUpKeyring = (options: UnlockOptions) => Promise<KeyringBackupResult>;
-
 export interface SdkCoreOptions {
   readonly environment: Environment;
   readonly providers: SdkProviders;
@@ -195,13 +178,6 @@ export interface SdkCoreOptions {
   readonly walletAppCard?: WalletAppCardIdentity;
   /** The wallet deployment's signed login-router registration token (public). Without it, no router registration URL. */
   readonly routerRegistrationToken?: WalletRegistrationToken;
-  /**
-   * wallet-sdk's `backUpKeyring` (membership_card_protocol PR 78), which brings an older card into the backup
-   * (`completeBackup`). TODO(3.1): wallet-sdk 0.0.1-dev.43d8168 does not have it yet, so until the pinned version does,
-   * nothing supplies this in an app build and `completeBackup` throws NotImplementedError. Once it ships, call it
-   * directly instead of taking it as an option.
-   */
-  readonly backUpKeyring?: BackUpKeyring;
   /** Unexpected exceptions, for the sanitising error reporter. Never called with anything but the exception. */
   readonly reportError?: (error: unknown) => void;
   readonly now?: () => Date;
@@ -370,7 +346,6 @@ export class SdkCore implements WalletCore {
   private readonly storage: StorageProvider;
   private readonly store: LocalStore;
   private readonly acceptsNoAlertChannel: boolean;
-  private readonly backUpKeyringFn: BackUpKeyring | undefined;
   /**
    * wallet-sdk serializes card-key generation across tabs with this (KeyringWriteOptions.lock): the app lock, under the
    * SDK's lock name mapped to one the app lock accepts (`appLockName`).
@@ -429,7 +404,6 @@ export class SdkCore implements WalletCore {
     this.storage = guardedStorage(this.providers.storageProvider);
     this.store = new LocalStore(this.storage);
     this.acceptsNoAlertChannel = options.walletServiceAcceptsNoAlertChannel === true;
-    this.backUpKeyringFn = options.backUpKeyring;
     this.keyringLock = (name, fn) => this.lock.withLock(appLockName(name), fn);
   }
 
@@ -1449,15 +1423,10 @@ export class SdkCore implements WalletCore {
       const wallet = await this.store.getWallet();
       if (!wallet) return { status: "failed", retryable: false };
       if ((await this.store.getCards()).every((c) => c.inBackup)) return { status: "saved" };
-      const backUpKeyring = this.backUpKeyringFn;
-      if (!backUpKeyring) {
-        // TODO(3.1): once the pinned wallet-sdk has backUpKeyring (membership_card_protocol PR 78), call it here:
-        // backUpKeyring({ transport, passkeyProvider, storageProvider, cardHash }), then mark result.cardAddresses.
-        throw new NotImplementedError("completeBackup", "3.1", "wallet-sdk backUpKeyring (membership_card_protocol PR 78)");
-      }
       try {
         // wallet-sdk unlocks (a passkey prompt) and reconciles the keyrings inside its own scope: the keys of older
-        // cards are uploaded. Only the public result is read: every card the service's keyring now holds is marked.
+        // cards are uploaded, and the unlock is wiped when it settles. Only the public result is read: every card the
+        // service's keyring now holds is marked.
         const result = await backUpKeyring({
           transport: this.transport,
           passkeyProvider: this.providers.passkeyProvider,
@@ -1466,11 +1435,10 @@ export class SdkCore implements WalletCore {
         });
         await this.markInBackup(Array.isArray(result?.cardAddresses) ? result.cardAddresses.filter((a): a is string => typeof a === "string") : []);
       } catch (e) {
-        if (isNotImplementedError(e)) throw e;
         this.report(e);
         const kind = classifyFailure(e);
         if (kind === "passkey-cancelled") return { status: "passkey-cancelled" };
-        return { status: "failed", retryable: kind !== "unknown" };
+        return { status: "failed", retryable: backupFailureRetryable(e, kind) };
       }
       // A card whose key this device no longer has cannot be added from here.
       return (await this.store.getCards()).every((c) => c.inBackup) ? { status: "saved" } : { status: "failed", retryable: false };
@@ -1769,10 +1737,31 @@ export class SdkCore implements WalletCore {
   }
 }
 
+/**
+ * Whether trying `completeBackup` again may help, from the enum of what failed (never its text). wallet-sdk's
+ * `backUpKeyring` throws `KeyringSyncError` or `DeviceAccessError` (or `WalletMigrationRequiredError`):
+ * - Retryable: the service or the network failed (`upload_failed`), the keyring kept moving under this device
+ *   (`stale_keyring`), the wallet key changed since this device cached it (`wallet_key_changed`: the next try unlocks
+ *   again), the passkey login failed (`login_failed`), or the transport or storage failed.
+ * - Not retryable: this device holds no usable keyring or cannot unlock (`no_keyring`, `keyring_mismatch`,
+ *   `keyring_conflict`, `wrapper_invalid`, `keyring_missing`, `no_credential`, `credential_mismatch`, `not_found`,
+ *   `suspended`, `removed`, a wallet that needs migration), the pinned key config does not match, the service answered
+ *   with a keyring other than the one sent (`server_mismatch`: trying again does not make a misbehaving service
+ *   honest), the passkey cannot do PRF, or an exception nothing here knows.
+ */
+function backupFailureRetryable(e: unknown, kind: ReturnType<typeof classifyFailure>): boolean {
+  const name = typeof e === "object" && e !== null ? (e as { name?: unknown }).name : undefined;
+  const code = errorCode(e);
+  if (name === "KeyringSyncError") return code === "upload_failed" || code === "stale_keyring" || code === "wallet_key_changed";
+  if (name === "DeviceAccessError") return code === "login_failed";
+  // A pinned key that does not match the service's is configuration, not a passing fault.
+  if (name === "PinnedKeyConfigMismatchError") return false;
+  return kind === "network" || kind === "storage" || kind === "service";
+}
+
 /** Every method or branch that throws `NotImplementedError` today, for the docs and the contract-suite run. */
 export const NOT_IMPLEMENTED = [
   "acceptInvite (existing wallet)",
-  "completeBackup (until wallet-sdk ships backUpKeyring, membership_card_protocol PR 78, unless SdkCoreOptions.backUpKeyring is given)",
   "resumeAcceptInvite when no claim was signed (needs a scoped existing-wallet accept in wallet-sdk)",
   "acceptInvite (new wallet, unless walletServiceAcceptsNoAlertChannel: plan step D14 in the wallet service)",
   "acceptInvite (while a recovery waits on this device)",
