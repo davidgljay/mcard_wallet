@@ -5,7 +5,10 @@
  */
 import { createDevSecureKeyProvider, FakeAuthenticator } from "@membership-card-protocol/app-sdk/testing";
 import { base64UrlToBytes, bytesToBase64Url, hpkeGenerateKeyConfig, keccak256, type PasskeyProvider, type StorageProvider } from "@membership-card-protocol/app-sdk";
-import { decryptKeyring, passkeyOutputFromPrf, saveDeviceCredentialId, unwrapDecryptionKey } from "@membership-card-protocol/wallet-sdk";
+import { decryptKeyring, encryptKeyring, passkeyOutputFromPrf, saveDeviceCredentialId, unwrapDecryptionKey } from "@membership-card-protocol/wallet-sdk";
+// wallet-sdk's scoped unlock. The package keeps it out of its exports (see SdkCoreOptions.unlockWallet), so the tests
+// load the published file itself: the same module instance the package entry uses, run against the fakes.
+import { withUnlockedWallet } from "../../../../node_modules/@membership-card-protocol/wallet-sdk/dist/wallet/deviceSession.js";
 import { describe, expect, it } from "vitest";
 import { getEnvironment, selectCore, type Environment } from "../config/environment";
 import { runWalletCoreSuite, type NotImplementedEntry } from "../testing/interfaceSuite";
@@ -14,7 +17,7 @@ import { classifyFailure, StorageFailureError } from "./classify";
 import { bytesToJson } from "./encoding";
 import { NotImplementedError, SdkCoreConfigError } from "./errors";
 import { STORE_KEYS } from "./localStore";
-import { SdkCore, type SdkCoreOptions, type SdkProviders } from "./SdkCore";
+import { SdkCore, type SdkCoreOptions, type SdkProviders, type WalletUnlock } from "./SdkCore";
 import {
   createFakeNetwork,
   fakeChain,
@@ -50,10 +53,11 @@ async function device(
   const storage = opts.storage ?? memoryStorage();
   const auth = opts.passkeys ?? new FakeAuthenticator(RP);
   const errors: unknown[] = [];
+  const lock = inProcessLock();
   const core = new SdkCore({
     environment: testEnvironment(net),
     providers: { storageProvider: storage, secureKeyProvider: createDevSecureKeyProvider(), passkeyProvider: auth, keyProtection: "software", ...opts.providers },
-    lock: inProcessLock(),
+    lock,
     chain: world.chain,
     walletAppCard: world.app,
     fetch: net.fetch,
@@ -62,8 +66,11 @@ async function device(
     walletServiceAcceptsNoAlertChannel: !world.services.requireNotificationChannel,
     ...opts.options,
   });
-  return { core, net, storage, auth, errors };
+  return { core, net, storage, auth, errors, lock };
 }
+
+/** wallet-sdk's real unlock (fresh device-passkey assertion, device wrapper from the service), as an app would pass it. */
+const sdkUnlock: WalletUnlock = (options, fn) => withUnlockedWallet(options, fn);
 
 /** Services, chain and app card shared by the devices of one test. A claimed card is issued: on chain and trusted. */
 function newWorld() {
@@ -408,8 +415,20 @@ describe("SdkCore accept (new wallet)", () => {
     expect(world.services.claims).toHaveLength(1);
     expect(world.services.subCardRegistrations).toHaveLength(1);
     expect(await d.core.getStartupState()).toEqual({ wallet: "ready", cardCount: 1 });
-    // The card's key is not in the keyring the backup restores (H1): the backup is not complete.
-    expect((await d.core.getBackupStatus()).passkeyBackup).toBe("incomplete");
+    // Persist before claim: the keyring holding the card key was stored by the wallet service (a keyring-only update,
+    // after setup's own device update) before the claim reached the press. So the backup holds the card (H1).
+    expect(world.services.keyringPuts.map((p) => [p.kind, p.status])).toEqual([
+      ["device", 200],
+      ["keyring-only", 200],
+    ]);
+    const putAt = world.services.calls.lastIndexOf("ws PUT /accounts/:id/keyring");
+    expect(putAt).toBeGreaterThan(-1);
+    expect(putAt).toBeLessThan(world.services.calls.indexOf("press POST /api/open-offer/claim"));
+    expect(storedCards(d).map((c) => (c as unknown as { inBackup: boolean }).inBackup)).toEqual([true]);
+    expect((await d.core.getBackupStatus()).passkeyBackup).toBe("saved");
+    expect(d.storage.store.has(STORE_KEYS.pendingCard)).toBe(false);
+    // wallet-sdk serialized the card key through our wallet lock (KeyringWriteOptions.lock).
+    expect(d.lock.taken).toContain("membership-card-protocol/card-key/keyring");
     // Durable storage was asked for before the wallet was written.
     expect(durable).toEqual(["asked"]);
 
@@ -418,6 +437,11 @@ describe("SdkCore accept (new wallet)", () => {
     const acct = world.services.accounts.values().next().value as FakeAccount;
     const secrets = secretsOf(world, acct, d.auth as FakeAuthenticator);
     expect(secrets.decryptionKey.length).toBe(32);
+    // The service's current keyring holds the card's key (what recovery merges into the backup's keyring).
+    const current = decryptKeyring(base64UrlToBytes(world.services.keyrings.get(acct.keyringId) as string), secrets.decryptionKey);
+    expect(current.map((e) => e.cardAddress)).toEqual([acct.cardHash, (storedCards(d)[0] as { address: string }).address]);
+    // The wallet record names the synced backup the setup registered.
+    expect((bytesToJson(d.storage.store.get(STORE_KEYS.wallet) as Uint8Array) as { syncedPasskeyBackupId: string }).syncedPasskeyBackupId).toBe(acct.backups[0]);
     expect(secrets.primarySecretKey.length).toBeGreaterThan(1000);
     for (const [k, v] of d.storage.store) {
       if (!k.startsWith("mcard-wallet:")) continue;
@@ -621,17 +645,23 @@ describe("SdkCore recovery", () => {
 });
 
 describe("SdkCore backup status (H1)", () => {
-  it("a backup is 'saved' only when every card's key is in the keyring the backup restores", async () => {
+  it("a card accepted now is in the backup ('saved'); an older record stays 'incomplete' until a sync confirms it", async () => {
     const world = newWorld();
     const d = await withCard(world, hostOffer(world.services, world.chain).hostedLink);
-    // Today every accepted card's key is on this device only (TODO in wallet-sdk: PUT the keyring before the claim).
-    expect(storedCards(d).map((c) => (c as unknown as { inBackup: boolean }).inBackup)).toEqual([false]);
-    expect((await d.core.getBackupStatus()).passkeyBackup).toBe("incomplete");
-    // Once a card is marked as in the backup's keyring (what the SDK fix will allow), the backup reads as saved.
-    const marked = storedCards(d).map((c) => ({ ...c, inBackup: true }));
-    d.storage.store.set(STORE_KEYS.cards, new TextEncoder().encode(JSON.stringify(marked)));
+    expect(storedCards(d).map((c) => (c as unknown as { inBackup: boolean }).inBackup)).toEqual([true]);
     expect((await d.core.getBackupStatus()).passkeyBackup).toBe("saved");
-    // A record written before the field existed reads as not in the backup.
+    // Nothing to bring up to date: no prompt.
+    const auth = d.auth as FakeAuthenticator;
+    const asserts = () => auth.calls.filter((c) => c.op === "assert").length;
+    const before = asserts();
+    expect(await d.core.completeBackup()).toEqual({ status: "saved" });
+    expect(asserts()).toBe(before);
+
+    // A card an earlier version accepted: its record has no inBackup, and its key never reached the service, whose
+    // keyring is still the one setup uploaded (the backup's).
+    const acct = world.services.accounts.values().next().value as FakeAccount;
+    const backupKeyringId = (acct.backupBlobs.get(acct.backups[0] as string) as { keyringId: string }).keyringId;
+    acct.keyringId = backupKeyringId;
     const legacy = storedCards(d).map((c) => {
       const { inBackup, ...rest } = c as unknown as Record<string, unknown>;
       void inBackup;
@@ -639,6 +669,136 @@ describe("SdkCore backup status (H1)", () => {
     });
     d.storage.store.set(STORE_KEYS.cards, new TextEncoder().encode(JSON.stringify(legacy)));
     expect((await d.core.getBackupStatus()).passkeyBackup).toBe("incomplete");
+
+    // Without a scoped unlock (wallet-sdk does not export one yet) the sync cannot run: typed, before any prompt.
+    await expect(d.core.completeBackup()).rejects.toBeInstanceOf(NotImplementedError);
+    expect(asserts()).toBe(before);
+    expect((await d.core.getBackupStatus()).passkeyBackup).toBe("incomplete");
+
+    // With wallet-sdk's unlock: one passkey prompt, the card key is uploaded (a keyring-only update), the card is saved.
+    const same = await device(world, { passkeys: auth, storage: d.storage, options: { unlockWallet: sdkUnlock } });
+    const puts = world.services.keyringPuts.length;
+    expect(await same.core.completeBackup()).toEqual({ status: "saved" });
+    expect(asserts()).toBe(before + 1);
+    expect(world.services.keyringPuts.slice(puts)).toEqual([{ cardHash: acct.cardHash, kind: "keyring-only", status: 200 }]);
+    expect(storedCards(same).map((c) => (c as unknown as { inBackup: boolean }).inBackup)).toEqual([true]);
+    expect((await same.core.getBackupStatus()).passkeyBackup).toBe("saved");
+    const secrets = secretsOf(world, acct, auth);
+    const current = decryptKeyring(base64UrlToBytes(world.services.keyrings.get(acct.keyringId) as string), secrets.decryptionKey);
+    expect(current.map((e) => e.cardAddress)).toContain((storedCards(same)[0] as { address: string }).address);
+    expect(same.errors).toEqual([]);
+  });
+
+  it("a dismissed prompt while completing the backup changes nothing", async () => {
+    const world = newWorld();
+    const d = await withCard(world, hostOffer(world.services, world.chain).hostedLink);
+    const legacy = storedCards(d).map((c) => ({ ...c, inBackup: false }));
+    d.storage.store.set(STORE_KEYS.cards, new TextEncoder().encode(JSON.stringify(legacy)));
+    const auth = d.auth as FakeAuthenticator;
+    const dismissing: PasskeyProvider & Partial<FakeAuthenticator> = {
+      register: (c, o) => auth.register(c, o),
+      assert: async () => {
+        const e = new Error("The operation either timed out or was not allowed.");
+        e.name = "NotAllowedError";
+        throw e;
+      },
+    };
+    const same = await device(world, { passkeys: dismissing, storage: d.storage, options: { unlockWallet: sdkUnlock } });
+    expect(await same.core.completeBackup()).toEqual({ status: "passkey-cancelled" });
+    expect((await same.core.getBackupStatus()).passkeyBackup).toBe("incomplete");
+  });
+});
+
+describe("SdkCore accept stopped after setup (H2)", () => {
+  it("a claim the press did not take: startup is resumable, and resuming resubmits the same signed claim", async () => {
+    const world = newWorld();
+    const d = await device(world);
+    const link = hostOffer(world.services, world.chain).hostedLink;
+    const r = await d.core.reviewInvite(link);
+    if (r.status !== "ok") throw new Error(r.status);
+    world.services.failClaims = 1;
+    const a = await d.core.acceptInvite(r.invite.id, { displayName: "Lena Ortiz" });
+    expect(a).toMatchObject({ status: "failed", retryable: true });
+    expect(world.services.accounts.size).toBe(1);
+    expect(world.services.claims).toHaveLength(0);
+    // Not "ready" with no card, and not "none": the wallet exists and the card is being added.
+    expect(await d.core.getStartupState()).toEqual({ wallet: "unfinished", communityName: "Maple Street Farm", typeLabel: "Member" });
+    expect(await d.core.listCards()).toEqual([]);
+    const acct = world.services.accounts.values().next().value as FakeAccount;
+    const wallet = bytesToJson(d.storage.store.get(STORE_KEYS.wallet) as Uint8Array) as { cardHash: string; syncedPasskeyBackupId: string };
+    expect(wallet.cardHash).toBe(acct.cardHash);
+    expect(wallet.syncedPasskeyBackupId).toBe(acct.backups[0]);
+    const pending = bytesToJson(d.storage.store.get(STORE_KEYS.pendingCard) as Uint8Array) as { claim: { submission: { recipient_signature: string } } };
+    expect(typeof pending.claim.submission.recipient_signature).toBe("string");
+    // The pending record is public data only.
+    const secrets = secretsOf(world, acct, d.auth as FakeAuthenticator);
+    const raw = d.storage.store.get(STORE_KEYS.pendingCard) as Uint8Array;
+    for (const secret of [secrets.decryptionKey, secrets.primarySecretKey]) expectNoTrace(raw, JSON.stringify(bytesToJson(raw)), secret);
+    expect(JSON.stringify(bytesToJson(raw))).not.toMatch(/session-\d+/);
+    // The card key was already in the service's keyring before the claim was signed.
+    expect(world.services.keyringPuts.at(-1)).toMatchObject({ kind: "keyring-only", status: 200 });
+
+    // After a reload (a new core on the same storage): resume, with no passkey prompt and no second wallet.
+    const reloaded = await device(world, { passkeys: d.auth, storage: d.storage });
+    const assertsBefore = (d.auth as FakeAuthenticator).calls.length;
+    const steps: string[] = [];
+    const resumed = await reloaded.core.resumeAcceptInvite((p) => steps.push(p.step));
+    if (resumed.status !== "ok") throw new Error(`resume was ${JSON.stringify(resumed)}`);
+    expect(steps).toEqual(["creating-card", "checking-with-community", "done"]);
+    expect((d.auth as FakeAuthenticator).calls.length).toBe(assertsBefore);
+    expect(world.services.accounts.size).toBe(1);
+    expect(world.services.claims).toHaveLength(1);
+    expect((world.services.claims[0] as { recipient_signature: string }).recipient_signature).toBe(pending.claim.submission.recipient_signature);
+    expect(await reloaded.core.getStartupState()).toEqual({ wallet: "ready", cardCount: 1 });
+    expect(storedCards(reloaded).map((c) => (c as unknown as { inBackup: boolean }).inBackup)).toEqual([true]);
+    expect((await reloaded.core.getBackupStatus()).passkeyBackup).toBe("saved");
+    expect(reloaded.storage.store.has(STORE_KEYS.pendingCard)).toBe(false);
+    expect(await reloaded.core.resumeAcceptInvite()).toEqual({ status: "nothing-to-resume" });
+  });
+
+  it("the same invite again resumes the unfinished accept instead of refusing it", async () => {
+    const world = newWorld();
+    const d = await device(world);
+    const r = await d.core.reviewInvite(hostOffer(world.services, world.chain).hostedLink);
+    if (r.status !== "ok") throw new Error(r.status);
+    world.services.failClaims = 1;
+    expect((await d.core.acceptInvite(r.invite.id, { displayName: "Lena Ortiz" })).status).toBe("failed");
+    const again = await d.core.acceptInvite(r.invite.id, { displayName: "Lena Ortiz" });
+    expect(again.status).toBe("ok");
+    expect(world.services.claims).toHaveLength(1);
+    expect(world.services.accounts.size).toBe(1);
+    // Another invite while one is unfinished is still an existing-wallet accept (not built yet).
+    const other = await d.core.reviewInvite(hostOffer(world.services, world.chain).hostedLink);
+    if (other.status !== "ok") throw new Error(other.status);
+    await expect(d.core.acceptInvite(other.invite.id, { displayName: "Lena Ortiz" })).rejects.toBeInstanceOf(NotImplementedError);
+  });
+
+  it("no claim signed (the service did not store the keyring): resuming unlocks and adds the card with one key", async () => {
+    const world = newWorld();
+    const d = await device(world);
+    const r = await d.core.reviewInvite(hostOffer(world.services, world.chain).hostedLink);
+    if (r.status !== "ok") throw new Error(r.status);
+    world.services.failKeyringOnlyPuts = 1;
+    // Without an unlock this build cannot finish it: not retryable, but resumable once an unlock exists.
+    expect(await d.core.acceptInvite(r.invite.id, { displayName: "Lena Ortiz" })).toMatchObject({ status: "failed", retryable: false });
+    expect(world.services.claims).toHaveLength(0);
+    expect(await d.core.getStartupState()).toMatchObject({ wallet: "unfinished" });
+    await expect(d.core.resumeAcceptInvite()).rejects.toBeInstanceOf(NotImplementedError);
+
+    const same = await device(world, { passkeys: d.auth, storage: d.storage, options: { unlockWallet: sdkUnlock } });
+    const resumed = await same.core.resumeAcceptInvite();
+    if (resumed.status !== "ok") throw new Error(`resume was ${JSON.stringify(resumed)}; ${same.errors.map(String).join(" | ")}`);
+    expect(world.services.claims).toHaveLength(1);
+    expect(world.services.accounts.size).toBe(1);
+    expect(await same.core.getStartupState()).toEqual({ wallet: "ready", cardCount: 1 });
+    expect((await same.core.getBackupStatus()).passkeyBackup).toBe("saved");
+    // One card key: the one in the claim is the one in the service's keyring (the staged key was reused).
+    const acct = world.services.accounts.values().next().value as FakeAccount;
+    const secrets = secretsOf(world, acct, d.auth as FakeAuthenticator);
+    const current = decryptKeyring(base64UrlToBytes(world.services.keyrings.get(acct.keyringId) as string), secrets.decryptionKey);
+    const claimed = ((world.services.claims[0] as { claim_payload: { recipient_pubkey: string } }).claim_payload).recipient_pubkey;
+    expect(current.map((e) => e.cardAddress)).toEqual([acct.cardHash, keccak256(base64UrlToBytes(claimed))]);
+    expect(same.lock.taken).toContain("membership-card-protocol/card-key/keyring");
   });
 });
 
@@ -650,7 +810,7 @@ describe("SdkCore local writes (M5)", () => {
     const unlocked: string[] = [];
     const storage = Object.assign(Object.create(null) as object, inner, {
       set: async (k: string, v: Uint8Array) => {
-        if ((k === STORE_KEYS.cards || k === STORE_KEYS.wallet) && !lock.held.includes("mcard:wallet")) unlocked.push(k);
+        if ((k === STORE_KEYS.cards || k === STORE_KEYS.wallet || k === STORE_KEYS.pendingCard) && !lock.held.includes("mcard:wallet")) unlocked.push(k);
         await inner.set(k, v);
       },
     }) as ReturnType<typeof memoryStorage>;
@@ -699,9 +859,9 @@ describe("SdkCore recovery guards (M1)", () => {
 });
 
 describe("SdkCore recovery end to end (M2)", () => {
-  it("after the wait, finishRecovery releases the backup, recovers the wallet on this device, and recommends migration", async () => {
+  it("accept, then recover on a fresh device after the wait: the card is back, and migration is recommended", async () => {
     const world = newWorld();
-    const { b, started } = await recoveringDevice(world, hostOffer(world.services, world.chain).hostedLink);
+    const { a, b, started } = await recoveringDevice(world, hostOffer(world.services, world.chain).hostedLink);
     const id = started.status === "waiting" ? started.id : "";
     const rec = world.services.recoveries.get(id);
     if (!rec) throw new Error("no recovery");
@@ -713,11 +873,16 @@ describe("SdkCore recovery end to end (M2)", () => {
     unsub();
     if (done.status !== "recovered") throw new Error(`finish was ${JSON.stringify(done)}; errors: ${b.errors.map((e) => String(e)).join(" | ")}`);
     expect(done.cardMigrationRecommended).toBe(true);
-    // recoverWallet returns no card list yet (TODO 3.4), so the index starts empty.
-    expect(done.cards).toEqual([]);
+    // The backup's keyring (setup's: primary key only) merged with the account's current one, which holds the card
+    // accepted after setup: the card is back, under the same key.
+    expect(done.cardsSinceBackup).toBe("restored");
+    expect(done.cards).toHaveLength(1);
+    expect(storedCards(b).map((c) => c.pubkey)).toEqual(storedCards(a).map((c) => c.pubkey));
+    expect(done.cards[0]?.face).toMatchObject({ communityName: "Maple Street Farm", typeLabel: "Member" });
+    expect(storedCards(b).map((c) => (c as unknown as { inBackup: boolean }).inBackup)).toEqual([true]);
     expect(rec.status).toBe("released");
     expect(world.services.subCardRegistrations.length).toBe(subCardsBefore + 1);
-    expect(await b.core.getStartupState()).toEqual({ wallet: "ready", cardCount: 0 });
+    expect(await b.core.getStartupState()).toEqual({ wallet: "ready", cardCount: 1 });
     expect(b.storage.store.has(STORE_KEYS.recovery)).toBe(false);
     const wallet = bytesToJson(b.storage.store.get(STORE_KEYS.wallet) as Uint8Array) as Record<string, unknown>;
     expect(wallet.cardHash).toBe(rec.cardHash);
@@ -727,6 +892,43 @@ describe("SdkCore recovery end to end (M2)", () => {
     expect(states.at(-1)).toEqual({ kind: "recovered" });
     expect(await b.core.finishRecovery()).toEqual({ status: "no-recovery" });
     expect(b.errors).toEqual([]);
+  });
+
+  it("a current keyring the backup cannot read asks the holder first; a fetch failure is retryable", async () => {
+    const world = newWorld();
+    const { b, started } = await recoveringDevice(world, hostOffer(world.services, world.chain).hostedLink);
+    const rec = world.services.recoveries.get(started.status === "waiting" ? started.id : "");
+    if (!rec) throw new Error("no recovery");
+    rec.releaseIn = 0;
+    const acct = world.services.accounts.get(rec.cardHash) as FakeAccount;
+    const goodId = acct.keyringId;
+    const goodBlob = world.services.keyrings.get(goodId) as string;
+
+    // The current keyring cannot be fetched: retryable, nothing changed.
+    world.services.keyrings.delete(goodId);
+    expect(await b.core.finishRecovery()).toEqual({ status: "failed", retryable: true });
+    world.services.keyrings.set(goodId, goodBlob);
+
+    // The wallet key changed after this backup was made: the current keyring is intact but opens under another key.
+    const otherKey = new Uint8Array(32).fill(7);
+    const unreadable = encryptKeyring([{ cardAddress: acct.cardHash, privateKey: new Uint8Array(2560).fill(1) }], otherKey);
+    const unreadableId = keccak256(unreadable);
+    world.services.keyrings.set(unreadableId, bytesToBase64Url(unreadable));
+    acct.keyringId = unreadableId;
+    const putsBefore = world.services.keyringPuts.length;
+    expect(await b.core.finishRecovery()).toEqual({ status: "confirm-card-loss" });
+    // Nothing was rotated or written: the recovery is still there and still ready.
+    expect(world.services.keyringPuts.length).toBe(putsBefore);
+    expect(b.storage.store.has(STORE_KEYS.recovery)).toBe(true);
+    expect(b.storage.store.has(STORE_KEYS.wallet)).toBe(false);
+    expect(await b.core.getStartupState()).toMatchObject({ wallet: "recovering" });
+
+    // The holder agrees: only the backup's keyring comes back (setup's, before the card was accepted).
+    const done = await b.core.finishRecovery({ acceptLossOfCardsSinceBackup: true });
+    if (done.status !== "recovered") throw new Error(`finish was ${JSON.stringify(done)}; errors: ${b.errors.map(String).join(" | ")}`);
+    expect(done.cardsSinceBackup).toBe("lost");
+    expect(done.cards).toEqual([]);
+    expect(await b.core.getStartupState()).toEqual({ wallet: "ready", cardCount: 0 });
   });
 
   it("without a chain reader or the app card, finishRecovery refuses before the key is released", async () => {

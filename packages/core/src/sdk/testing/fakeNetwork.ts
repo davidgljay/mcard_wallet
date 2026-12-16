@@ -104,7 +104,84 @@ export class FakeServices {
    * create-backup.ts:313-319). Tests that need setup to finish set it to false until D14 ships in the wallet service.
    */
   requireNotificationChannel = true;
+  /** Every keyring PUT and how it ended, in order (`kind`: what the body asked for; `status`: the answer). */
+  readonly keyringPuts: { cardHash: string; kind: "keyring-only" | "device" | "rotation"; status: number }[] = [];
+  /** The next this many keyring-only PUTs fail with 503 (a wallet service that is down), before any check. */
+  failKeyringOnlyPuts = 0;
+  /** The next this many open-offer claims fail with 503 at the press, before the claim is recorded. */
+  failClaims = 0;
   private sessions = new Map<string, string>();
+  /** Signed-action challenges issued by `POST /accounts/{card_hash}/keyring/challenge`, unused (challenge -> card_hash). */
+  private challenges = new Map<string, string>();
+  /** Recoveries whose one rotation was spent. */
+  private spentRecoveries = new Set<string>();
+
+  /**
+   * `PUT /accounts/{card_hash}/keyring` (wallet-service src/routes/keyring-put.ts): the whole body is a `keyring-update`
+   * signed action over a fresh keyring challenge; `expected_keyring_id` must name the current keyring (409
+   * `stale_keyring` otherwise); a rotation needs a released recovery of this account, used once, and a `device`; any
+   * other update needs a session of this card. Only a rotation changes `service_secret`.
+   */
+  private putKeyring(cardHash: string, body: Json, headers: Record<string, string>): Reply {
+    const rotate = body.rotate_service_secret ?? true;
+    const kind = rotate === true ? "rotation" : body.device !== undefined ? "device" : "keyring-only";
+    const r = this.putKeyringOutcome(cardHash, body, headers, rotate === true, kind);
+    this.keyringPuts.push({ cardHash, kind, status: r.status });
+    return r;
+  }
+
+  private putKeyringOutcome(cardHash: string, body: Json, headers: Record<string, string>, rotate: boolean, kind: "keyring-only" | "device" | "rotation"): Reply {
+    if (kind === "keyring-only" && this.failKeyringOnlyPuts > 0) {
+      this.failKeyringOnlyPuts -= 1;
+      return reply(503, { error: "unavailable" });
+    }
+    const { challenge, signature, new_encrypted_keyring_blob: blob, expected_keyring_id: expected, recovery_id: recoveryId } = body;
+    if (typeof challenge !== "string" || typeof signature !== "string" || typeof blob !== "string") return reply(400, { error: "challenge, signature, and new_encrypted_keyring_blob are all required." });
+    if (typeof expected !== "string") return reply(400, { error: "expected_keyring_id is required: the current keyring_id this update replaces." });
+    if (body.rotate_service_secret !== undefined && typeof body.rotate_service_secret !== "boolean") return reply(400, { error: "rotate_service_secret must be a boolean." });
+    if (rotate && typeof recoveryId !== "string") return reply(400, { error: "A service_secret rotation needs recovery_id." });
+    if (!rotate && recoveryId !== undefined) return reply(400, { error: "recovery_id is only accepted with rotate_service_secret: true." });
+    if (rotate && body.device === undefined) return reply(400, { error: "A service_secret rotation must name the device it keeps." });
+    const acct = this.accounts.get(cardHash);
+    if (!acct) return reply(404, { error: "No account found for this card_hash." });
+    if (!rotate) {
+      const token = (headers.authorization ?? "").replace(/^Bearer /, "");
+      if (this.sessions.get(token) !== cardHash) return reply(401, { error: "A session of an active device of this card is required." });
+    }
+    // Signed action: the challenge is consumed even when the signature is bad.
+    const issuedFor = this.challenges.get(challenge);
+    this.challenges.delete(challenge);
+    if (issuedFor !== cardHash) return reply(401, { error: "unknown or used challenge" });
+    const { challenge: _c, signature: _s, ...payload } = body;
+    void _c;
+    void _s;
+    const message = canonicalize({ purpose: "keyring-update", challenge, payload });
+    if (!mlDsa44Verify(acct.primaryPublicKey, message, base64UrlToBytes(signature))) return reply(401, { error: "signature" });
+    if (acct.keyringId !== expected) return reply(409, { error: "stale_keyring: expected_keyring_id is not the current keyring_id; another update replaced it." });
+    if (rotate) {
+      const rec = this.recoveries.get(recoveryId as string);
+      if (!rec || rec.cardHash !== cardHash || rec.status !== "released" || this.spentRecoveries.has(rec.id)) {
+        return reply(403, { error: "recovery_id does not name a released, unused recovery of this account." });
+      }
+      this.spentRecoveries.add(rec.id);
+    }
+    acct.keyringId = keccak256(base64UrlToBytes(blob));
+    this.keyrings.set(acct.keyringId, blob);
+    const device = body.device as { webauthn_credential_id: string; device_wrapper: string } | undefined;
+    if (device) {
+      acct.deviceCredentialId = device.webauthn_credential_id;
+      acct.deviceWrapper = device.device_wrapper;
+    }
+    if (rotate) acct.serviceSecret = bytesToBase64Url(testBytes("ss"));
+    // A recovery's rotation returns a session for the recovering device, which installs its wrapper with it.
+    let session: { session_token: string } | Record<string, never> = {};
+    if (rotate) {
+      const token = `session-${++counter}`;
+      this.sessions.set(token, acct.cardHash);
+      session = { session_token: token };
+    }
+    return reply(200, { service_secret: acct.serviceSecret, keyring_id: acct.keyringId, ...session });
+  }
 
   walletService(method: string, path: string, body: Json, headers: Record<string, string>): Reply {
     this.calls.push(`ws ${method} ${path.replace(/[0-9a-f]{64}|[0-9a-f]{8}-[0-9a-f-]{27}/g, ":id")}`);
@@ -125,29 +202,14 @@ export class FakeServices {
       return reply(200, { service_secret: serviceSecret, account_id: "acct", keyring_id: keyringId, session_token: token, expires_at: "2099-01-01T00:00:00.000Z" });
     }
     let m = /^\/accounts\/([0-9a-f]+)\/keyring\/challenge$/.exec(path);
-    if (method === "POST" && m) return reply(200, { challenge: bytesToBase64Url(testBytes("kc")), expires_at: "2099-01-01T00:00:00.000Z" });
-    m = /^\/accounts\/([0-9a-f]+)\/keyring$/.exec(path);
-    if (method === "PUT" && m) {
-      const acct = this.accounts.get(m[1] as string);
-      if (!acct) return reply(404, { error: "no account" });
-      const blob = body.new_encrypted_keyring_blob as string;
-      acct.keyringId = keccak256(base64UrlToBytes(blob));
-      this.keyrings.set(acct.keyringId, blob);
-      const device = body.device as { webauthn_credential_id: string; device_wrapper: string } | undefined;
-      if (device) {
-        acct.deviceCredentialId = device.webauthn_credential_id;
-        acct.deviceWrapper = device.device_wrapper;
-      }
-      if (body.rotate_service_secret !== false) acct.serviceSecret = bytesToBase64Url(testBytes("ss"));
-      // A recovery's rotation returns a session for the recovering device, which installs its wrapper with it.
-      let session: { session_token: string } | Record<string, never> = {};
-      if (typeof body.recovery_id === "string") {
-        const token = `session-${++counter}`;
-        this.sessions.set(token, acct.cardHash);
-        session = { session_token: token };
-      }
-      return reply(200, { service_secret: acct.serviceSecret, keyring_id: acct.keyringId, ...session });
+    if (method === "POST" && m) {
+      if (!this.accounts.has(m[1] as string)) return reply(404, { error: "No account found for this card_hash." });
+      const challenge = bytesToBase64Url(testBytes("kc"));
+      this.challenges.set(challenge, m[1] as string);
+      return reply(200, { challenge, expires_at: "2099-01-01T00:00:00.000Z" });
     }
+    m = /^\/accounts\/([0-9a-f]+)\/keyring$/.exec(path);
+    if (method === "PUT" && m) return this.putKeyring(m[1] as string, body, headers);
     m = /^\/accounts\/([0-9a-f]+)\/backups$/.exec(path);
     if (method === "POST" && m) {
       const channels = (body.notification_channels ?? {}) as Json;
@@ -177,7 +239,7 @@ export class FakeServices {
       const acct = this.accounts.get(m[1] as string);
       const token = (headers.authorization ?? "").replace(/^Bearer /, "");
       if (!acct || this.sessions.get(token) !== acct.cardHash) return reply(401, { error: "session" });
-      return reply(200, { service_secret: acct.serviceSecret, device_wrapper: acct.deviceWrapper ?? null });
+      return reply(200, { service_secret: acct.serviceSecret, device_wrapper: acct.deviceWrapper ?? null, keyring_id: acct.keyringId });
     }
     m = /^\/recovery\/([0-9a-f-]+)\/cancel$/.exec(path);
     if (method === "POST" && m) {
@@ -241,6 +303,10 @@ export class FakeServices {
       return offer ? reply(200, offer) : reply(404, { error: "no offer" });
     }
     if (method === "POST" && path === "/api/open-offer/claim") {
+      if (this.failClaims > 0) {
+        this.failClaims -= 1;
+        return reply(503, { error: "unavailable" });
+      }
       this.claims.push(body);
       const recipient = (body.claim_payload as Json | undefined)?.recipient_pubkey;
       if (typeof recipient === "string") this.onClaim?.(recipient);
@@ -343,12 +409,16 @@ export function memoryStorage(): StorageProvider & { store: Map<string, Uint8Arr
   };
 }
 
-export function inProcessLock(): WalletLock & { held: string[] } {
+export function inProcessLock(): WalletLock & { held: string[]; taken: string[] } {
   const tails = new Map<string, Promise<unknown>>();
   const held: string[] = [];
+  /** Every lock name ever requested, in order. */
+  const taken: string[] = [];
   return {
     held,
+    taken,
     async withLock<T>(name: string, fn: () => Promise<T> | T): Promise<T> {
+      taken.push(name);
       const prev = tails.get(name) ?? Promise.resolve();
       let done!: () => void;
       const mine = new Promise<void>((r) => (done = r));

@@ -19,6 +19,6 @@
   "dependencies": {
     "@membership-card-protocol/app-sdk": "0.0.1-dev.903977d.1797362699",
     "@membership-card-protocol/verifier": "0.1.0-dev.befc78a.1797356465",
-    "@membership-card-protocol/wallet-sdk": "0.0.1-dev.903977d.1797362744"
+    "@membership-card-protocol/wallet-sdk": "0.0.1-dev.43d8168.1797407355"
   }
 }

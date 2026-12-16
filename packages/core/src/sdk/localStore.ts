@@ -20,6 +20,7 @@ export const STORE_KEYS = {
   names: `${PREFIX}names`,
   recovery: `${PREFIX}recovery`,
   dismissedRecoveries: `${PREFIX}dismissed-recoveries`,
+  pendingCard: `${PREFIX}pending-card`,
 } as const;
 
 /** This device's wallet, written once setup (or recovery) has finished. */
@@ -51,10 +52,39 @@ export interface CardRecord {
   readonly acceptedAt: string;
   readonly notify: boolean;
   /**
-   * Whether the card's key is in the keyring the wallet's backups restore. False for every card accepted today: its
-   * key is written to this device's keyring only (see SdkCore.getBackupStatus). A record without it reads as false.
+   * Whether the card's key is in the keyring the wallet's backups restore. True for a card accepted, recovered or
+   * synced by this version: wallet-sdk stores the keyring with the card's key on the wallet service before the card is
+   * claimed, and recovery merges the account's current keyring into the backup's. False for a card accepted by an
+   * earlier version (its key was written to this device's keyring only) until `syncKeyringWithService` confirms it
+   * (SdkCore.completeBackup). A record without the field reads as false.
    */
   readonly inBackup: boolean;
+}
+
+/**
+ * An invite whose wallet was set up on this device but whose card was not added yet (review H2): written inside
+ * setup's `postSetupHook`, before the card key is generated or the claim is signed, and removed once the card is
+ * claimed. All public: the offer, the policy and press addresses, display text, and once signed the claim submission
+ * (the offer, the card's public key and its signature over them; wallet-sdk WalletCreatedClaimFailedError).
+ */
+export interface PendingCardRecord {
+  readonly v: 1;
+  /** The wallet this card is being added to. */
+  readonly cardHash: string;
+  /** The signed open offer (public), kept to review it again and to resume. */
+  readonly offer: Record<string, unknown>;
+  readonly policyAddress: string;
+  readonly pressAddress: string;
+  readonly pressBaseUrl: string;
+  readonly holderName: string;
+  readonly communityName: string;
+  readonly typeLabel: string;
+  readonly hasServices: boolean;
+  /** The invite's redirect, if any (shown after the card is added). */
+  readonly redirect: { readonly url: string; readonly host: string } | null;
+  /** Set once the claim is signed: what is resubmitted, unchanged. `null` while no claim was signed. */
+  readonly claim: { readonly submission: Record<string, unknown>; readonly cardPubkey: string } | null;
+  readonly startedAt: string;
 }
 
 /** A recovery started on this device (S2X), between `initiateRecovery` and `recoverWallet`. */
@@ -85,6 +115,33 @@ function parseCard(v: unknown): CardRecord | null {
   if (!isStr(id) || !isStr(pubkey) || !isStr(address) || !isStr(holderName) || !isStr(communityName) || !isStr(typeLabel)) return null;
   if (!isStrOrNull(issuerPubkey) || typeof hasServices !== "boolean" || !isStr(acceptedAt) || typeof notify !== "boolean") return null;
   return { v: 1, id, pubkey, address, holderName, communityName, typeLabel, issuerPubkey, hasServices, acceptedAt, notify, inBackup: inBackup === true };
+}
+
+function parsePendingCard(v: unknown): PendingCardRecord | null {
+  const o = obj(v);
+  if (!o || o.v !== 1) return null;
+  const { cardHash, offer, policyAddress, pressAddress, pressBaseUrl, holderName, communityName, typeLabel, hasServices, redirect, claim, startedAt } = o;
+  if (!isStr(cardHash) || !obj(offer) || !isStr(policyAddress) || !isStr(pressAddress) || !isStr(pressBaseUrl) || !isStr(holderName)) return null;
+  if (!isStr(communityName) || !isStr(typeLabel) || typeof hasServices !== "boolean" || !isStr(startedAt)) return null;
+  const r = obj(redirect);
+  if (redirect !== null && !(r && isStr(r.url) && isStr(r.host))) return null;
+  const c = obj(claim);
+  if (claim !== null && !(c && obj(c.submission) && isStr(c.cardPubkey))) return null;
+  return {
+    v: 1,
+    cardHash,
+    offer: offer as Record<string, unknown>,
+    policyAddress,
+    pressAddress,
+    pressBaseUrl,
+    holderName,
+    communityName,
+    typeLabel,
+    hasServices,
+    redirect: r ? { url: r.url as string, host: r.host as string } : null,
+    claim: c ? { submission: c.submission as Record<string, unknown>, cardPubkey: c.cardPubkey as string } : null,
+    startedAt,
+  };
 }
 
 function parseRecovery(v: unknown): RecoveryRecord | null {
@@ -141,6 +198,16 @@ export class LocalStore {
   }
   clearRecovery(): Promise<void> {
     return this.storage.delete(STORE_KEYS.recovery);
+  }
+
+  async getPendingCard(): Promise<PendingCardRecord | null> {
+    return parsePendingCard(await this.read(STORE_KEYS.pendingCard));
+  }
+  setPendingCard(p: PendingCardRecord): Promise<void> {
+    return this.write(STORE_KEYS.pendingCard, p);
+  }
+  clearPendingCard(): Promise<void> {
+    return this.storage.delete(STORE_KEYS.pendingCard);
   }
 
   async getDismissedRecoveries(): Promise<string[]> {

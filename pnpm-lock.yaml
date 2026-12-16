@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@membership-card-protocol/app-sdk': 0.0.1-dev.903977d.1797362699
+  '@membership-card-protocol/sdk-providers-web>@membership-card-protocol/app-sdk': 0.0.1-dev.903977d.1797362699
 
 importers:
 
@@ -122,8 +122,8 @@ importers:
         specifier: 0.1.0-dev.befc78a.1797356465
         version: 0.1.0-dev.befc78a.1797356465
       '@membership-card-protocol/wallet-sdk':
-        specifier: 0.0.1-dev.903977d.1797362744
-        version: 0.0.1-dev.903977d.1797362744(@hpke/chacha20poly1305@1.8.1)(@hpke/core@1.10.1)
+        specifier: 0.0.1-dev.43d8168.1797407355
+        version: 0.0.1-dev.43d8168.1797407355(@hpke/chacha20poly1305@1.8.1)(@hpke/core@1.10.1)
     devDependencies:
       vitest:
         specifier: ^3.0.0
@@ -1058,8 +1058,8 @@ packages:
     resolution: {integrity: sha512-q7kCrBWANTKKvdBF03Dt2JZZ1PuevtjNF1LWV2eaeEplDPL0zphBXISrUnYDg1TbnwoI39uY4utt8NEt8j3XxA==}
     engines: {node: '>=22'}
 
-  '@membership-card-protocol/wallet-sdk@0.0.1-dev.903977d.1797362744':
-    resolution: {integrity: sha512-fRMsNwiKhip0y0/ky+QmwrcWTX1x+jNUFkZCDWXOSbs5wj3iVWd2Xr+y96ocd0Zm4NY7TuT3Up+bYuH/Xrr3Sw==}
+  '@membership-card-protocol/wallet-sdk@0.0.1-dev.43d8168.1797407355':
+    resolution: {integrity: sha512-IfyUYzNbxIdbCd5ULRnGdxW32l3f/Pr3wqBZI3SjNnCnMRQxedWCA8CJ9p+wYCBQC43So3itB/SKpKt4JDAZEg==}
     engines: {node: '>=22'}
     peerDependencies:
       '@hpke/chacha20poly1305': ^1.8.1
@@ -4797,7 +4797,7 @@ snapshots:
       '@noble/hashes': 2.5.0
       '@noble/post-quantum': 0.7.1
 
-  '@membership-card-protocol/wallet-sdk@0.0.1-dev.903977d.1797362744(@hpke/chacha20poly1305@1.8.1)(@hpke/core@1.10.1)':
+  '@membership-card-protocol/wallet-sdk@0.0.1-dev.43d8168.1797407355(@hpke/chacha20poly1305@1.8.1)(@hpke/core@1.10.1)':
     dependencies:
       '@membership-card-protocol/app-sdk': 0.0.1-dev.903977d.1797362699
       '@membership-card-protocol/verifier': 0.1.0-dev.befc78a.1797356465

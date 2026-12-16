@@ -75,6 +75,16 @@ describe("MockCore recovery on the injected clock", () => {
     expect(await c.listCards()).toHaveLength(4);
     expect((await c.getStartupState()).wallet).toBe("ready");
   });
+  it("confirm-card-loss: asks first, and recovers only once the holder agrees", async () => {
+    const c = make({ scenario: "new-person", failures: { finishRecovery: "confirm-card-loss" } });
+    expect((await c.beginRecovery("none")).status).toBe("waiting");
+    await clock.advance(72 * 3_600_000);
+    expect(await c.finishRecovery()).toEqual({ status: "confirm-card-loss" });
+    expect((await c.getStartupState()).wallet).toBe("recovering");
+    const done = await c.finishRecovery({ acceptLossOfCardsSinceBackup: true });
+    expect(done.status === "recovered" && done.cardsSinceBackup).toBe("lost");
+    expect((await c.getStartupState()).wallet).toBe("ready");
+  });
   it("cancelling your own waiting recovery ends it", async () => {
     const c = make({ scenario: "recovery-waiting" });
     expect((await c.cancelRecovery("recovery-own-1")).status).toBe("cancelled");
@@ -83,6 +93,25 @@ describe("MockCore recovery on the injected clock", () => {
 });
 
 describe("MockCore links and failures", () => {
+  it("an accept that stops after setup is unfinished at startup, and resuming adds the card", async () => {
+    const c = make({ scenario: "new-person", failures: { acceptInvite: "unfinished" } });
+    const r = await c.reviewInvite("mock://invite/ok");
+    if (r.status !== "ok") throw new Error("x");
+    expect(await c.acceptInvite(r.invite.id, { displayName: "Lena Ortiz" })).toEqual({ status: "failed", retryable: true, cause: "service" });
+    expect(await c.getStartupState()).toMatchObject({ wallet: "unfinished" });
+    const steps: string[] = [];
+    const resumed = await c.resumeAcceptInvite((p) => steps.push(p.step));
+    expect(resumed.status).toBe("ok");
+    expect(steps).toEqual(["creating-card", "checking-with-community", "done"]);
+    expect(await c.getStartupState()).toEqual({ wallet: "ready", cardCount: 1 });
+    expect(await c.resumeAcceptInvite()).toEqual({ status: "nothing-to-resume" });
+  });
+  it("completeBackup: saved when nothing is missing; no backup to complete fails", async () => {
+    const c = make({ scenario: "has-cards" });
+    expect(await c.completeBackup()).toEqual({ status: "saved" });
+    expect(await make({ scenario: "new-person" }).completeBackup()).toEqual({ status: "failed", retryable: false });
+  });
+
   it("slow stalls on creating-card until the clock moves", async () => {
     const c = make({ scenario: "new-person" });
     const r = await c.reviewInvite("mock://invite/slow");

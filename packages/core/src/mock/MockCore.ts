@@ -16,6 +16,8 @@ import type {
   CardInfoView,
   CardRef,
   CardView,
+  CompleteBackupResult,
+  FinishRecoveryOptions,
   FinishRecoveryResult,
   InviteId,
   InviteReviewResult,
@@ -33,6 +35,7 @@ import type {
   RecoveryId,
   RecoveryMethod,
   RecoveryState,
+  ResumeAcceptResult,
   ServiceId,
   ServiceView,
   ServicesResult,
@@ -93,7 +96,11 @@ export type MockLoginCase = (typeof MOCK_LOGIN_CASES)[number];
 export interface MockFailures {
   services?: "could-not-load";
   reviewInvite?: "unavailable";
-  acceptInvite?: "network" | "storage" | "service" | "unknown";
+  /**
+   * `unfinished`: a new-wallet accept stops after the wallet is set up (startup reads `unfinished` until
+   * `resumeAcceptInvite` finishes it).
+   */
+  acceptInvite?: "network" | "storage" | "service" | "unknown" | "unfinished";
   openLoginRequest?: "unavailable";
   approveLogin?: "failed";
   startServiceLogin?: "unavailable";
@@ -102,7 +109,8 @@ export interface MockFailures {
   setAlertContact?: "failed";
   cancelRecovery?: "passkey-cancelled" | "failed";
   beginRecovery?: "no-backup-found" | "cancelled-by-user" | "failed";
-  finishRecovery?: "failed";
+  /** `confirm-card-loss`: the backup cannot read the cards added since it was made, until the holder agrees. */
+  finishRecovery?: "failed" | "confirm-card-loss";
   bugReport?: "failed";
 }
 
@@ -204,6 +212,8 @@ export class MockCore implements WalletCore {
   private readonly rememberedCard = new Map<string, CardId>();
   private readonly notifications = new Map<CardId, boolean>();
   private counter = 0;
+  /** A new-wallet accept that stopped after setup (`failures.acceptInvite: "unfinished"`). */
+  private unfinished: { readonly record: InviteRecord; readonly displayName: string } | undefined;
 
   private readonly cardListeners = new Set<(cards: readonly CardView[]) => void>();
   private readonly backupListeners = new Set<(status: BackupStatus) => void>();
@@ -402,11 +412,38 @@ export class MockCore implements WalletCore {
       await this.pause();
     }
 
-    if (this.failures.acceptInvite) {
+    if (this.failures.acceptInvite === "unfinished" && record.view.walletMode === "new") {
+      // The wallet now exists; the card was not added. A retry resumes, never sets up again.
+      this.unfinished = { record, displayName };
+      this.setBackup({ ...this.backup, passkeyBackup: "saved" });
+      return { status: "failed", retryable: true, cause: "service" };
+    }
+    if (this.failures.acceptInvite && this.failures.acceptInvite !== "unfinished") {
       const cause = this.failures.acceptInvite;
       return { status: "failed", retryable: cause !== "storage", cause };
     }
+    const card = this.addAcceptedCard(record, displayName);
 
+    emit("checking-with-community");
+    await this.pause();
+    emit("done");
+
+    return { status: "ok", card, ...this.acceptExtras(record) };
+  }
+
+  async resumeAcceptInvite(onProgress?: (progress: AcceptProgress) => void): Promise<ResumeAcceptResult> {
+    await this.pause();
+    const u = this.unfinished;
+    if (!u) return { status: "nothing-to-resume" };
+    onProgress?.({ step: "creating-card", stalled: false });
+    this.unfinished = undefined;
+    const card = this.addAcceptedCard(u.record, u.displayName);
+    onProgress?.({ step: "checking-with-community", stalled: false });
+    onProgress?.({ step: "done", stalled: false });
+    return { status: "ok", card, ...this.acceptExtras(u.record) };
+  }
+
+  private addAcceptedCard(record: InviteRecord, displayName: string): CardView {
     const now = this.clock.now();
     const id = fakeAddress(`accepted:${++this.counter}:${record.case}`);
     const card: CardView = {
@@ -423,12 +460,7 @@ export class MockCore implements WalletCore {
     this.setCards([...this.cards, card]);
     if (this.backup.passkeyBackup === "none") this.setBackup({ ...this.backup, passkeyBackup: "saved" });
     this.later(this.verifyDelayMs, () => this.updateCard(id, { kind: "verified", checkedAt: new Date(this.clock.now()).toISOString() }));
-
-    emit("checking-with-community");
-    await this.pause();
-    emit("done");
-
-    return { status: "ok", card, ...this.acceptExtras(record) };
+    return card;
   }
 
   // D13: J5N is no longer in the join flow. This stays on the interface (stores the choice) but nothing in the join sequence calls it or depends on it.
@@ -530,6 +562,16 @@ export class MockCore implements WalletCore {
     return this.subscribe(this.backupListeners, listener, () => this.backup);
   }
 
+  async completeBackup(): Promise<CompleteBackupResult> {
+    await this.pause();
+    if (this.backup.passkeyBackup === "saved") return { status: "saved" };
+    if (this.backup.passkeyBackup === "none") return { status: "failed", retryable: false };
+    if (this.failures.backup === "cancelled") return { status: "passkey-cancelled" };
+    if (this.failures.backup) return { status: "failed", retryable: this.failures.backup === "failed" };
+    this.setBackup({ ...this.backup, passkeyBackup: "saved" });
+    return { status: "saved" };
+  }
+
   async addSecurityKeyBackup(): Promise<AddBackupResult> {
     await this.pause();
     if (this.failures.backup) return this.failures.backup === "failed" ? { status: "failed", retryable: true } : { status: this.failures.backup };
@@ -606,10 +648,12 @@ export class MockCore implements WalletCore {
     });
   }
 
-  async finishRecovery(): Promise<FinishRecoveryResult> {
+  async finishRecovery(options?: FinishRecoveryOptions): Promise<FinishRecoveryResult> {
     await this.pause();
     this.syncRecovery();
-    if (this.failures.finishRecovery) return { status: "failed", retryable: true };
+    if (this.failures.finishRecovery === "failed") return { status: "failed", retryable: true };
+    const confirmLoss = this.failures.finishRecovery === "confirm-card-loss" && this.recovery.kind === "ready";
+    if (confirmLoss && options?.acceptLossOfCardsSinceBackup !== true) return { status: "confirm-card-loss" };
     const state = this.recovery;
     if (state.kind === "cancelled") return { status: "cancelled" };
     if (state.kind === "waiting") {
@@ -620,7 +664,7 @@ export class MockCore implements WalletCore {
       const cards = this.restoreCards();
       this.setRecovery({ kind: "recovered" });
       // The mock's recovery is the full 72 h wait, which the SDK reports as a rotation: migration is recommended.
-      return { status: "recovered", cards, cardMigrationRecommended: true };
+      return { status: "recovered", cards, cardMigrationRecommended: true, cardsSinceBackup: confirmLoss ? "lost" : "none" };
     }
     if (state.kind === "idle") return { status: "no-recovery" };
     return { status: "failed", retryable: false };
@@ -724,6 +768,7 @@ export class MockCore implements WalletCore {
   }
 
   private startupNow(): StartupState {
+    if (this.unfinished) return { wallet: "unfinished", communityName: this.unfinished.record.view.face.communityName, typeLabel: this.unfinished.record.view.face.typeLabel };
     if (this.cards.length > 0) return { wallet: "ready", cardCount: this.cards.length };
     if (this.recovery.kind === "waiting") return { wallet: "recovering", readyAt: this.recovery.readyAt };
     // After the wait is over but before `finishRecovery` has run, the app still shows the recovery screen.

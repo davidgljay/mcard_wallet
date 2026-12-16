@@ -3,8 +3,10 @@ import type {
   AcceptInviteResult,
   ApproveLoginResult,
   CardStatus,
+  FinishRecoveryResult,
   InviteReviewResult,
   OpenLoginResult,
+  StartupState,
   WalletCore,
 } from "./index";
 
@@ -48,6 +50,8 @@ const stub: WalletCore = {
     alerts: { email: null, text: null, trustedContact: null },
   }),
   watchBackupStatus: () => () => undefined,
+  completeBackup: async () => ({ status: "saved" }),
+  resumeAcceptInvite: async () => ({ status: "nothing-to-resume" }),
   addSecurityKeyBackup: async () => ({ status: "cancelled" }),
   addPaperBackup: async () => ({ status: "cancelled" }),
   setAlertContact: async () => ({ status: "ok" }),
@@ -88,6 +92,28 @@ function acceptScreen(r: AcceptInviteResult): string {
   }
 }
 
+function startupScreen(s: StartupState): string {
+  switch (s.wallet) {
+    case "none": return "C0";
+    case "ready": return "C1";
+    case "recovering": return "S2X";
+    case "unfinished": return "J4S";
+    default: return never(s);
+  }
+}
+
+function finishRecoveryNext(r: FinishRecoveryResult): string {
+  switch (r.status) {
+    case "recovered": return "C1";
+    case "confirm-card-loss": return "S2X-confirm";
+    case "too-early":
+    case "no-recovery":
+    case "cancelled":
+    case "failed": return "S2X";
+    default: return never(r);
+  }
+}
+
 function loginScreen(r: OpenLoginResult): "L1" | "L3" | "none" {
   switch (r.status) {
     case "ok": return "L1";
@@ -124,6 +150,10 @@ describe("WalletCore", () => {
     expect(acceptScreen(await stub.acceptInvite("i", { displayName: "Lena" }))).toBe("J4");
     expect(loginScreen(await stub.openLoginRequest({ url: "https://x" }))).toBe("none");
     expect(approveNext(await stub.approveLogin("r", { cardId: "c" }))).toBe("L1");
+    expect(startupScreen(await stub.getStartupState())).toBe("C0");
+    expect(finishRecoveryNext(await stub.finishRecovery())).toBe("S2X");
+    expect(finishRecoveryNext({ status: "confirm-card-loss" })).toBe("S2X-confirm");
+    expect(startupScreen({ wallet: "unfinished", communityName: "Maple Street Farm", typeLabel: "Member" })).toBe("J4S");
   });
 
   it("shows Verified only for a verified status", () => {

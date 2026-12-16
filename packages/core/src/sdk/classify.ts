@@ -23,7 +23,15 @@ export function classifyFailure(e: unknown): FailureKind {
   if (name === "DeviceAccessError" && code === "prf_unavailable") return "passkey-unsupported";
   if (name === "PasskeyPrfUnavailableError") return "passkey-unsupported";
   if (name === "StorageFailureError" || name === "QuotaExceededError") return "storage";
-  if (name === "ObliviousFetchError" || name === "RecoveryInitiationError" || name === "DeviceAccessError" || name === "PinnedKeyConfigMismatchError") return "service";
+  if (
+    name === "ObliviousFetchError" ||
+    name === "RecoveryInitiationError" ||
+    name === "RecoveryKeyringError" ||
+    name === "KeyringSyncError" ||
+    name === "DeviceAccessError" ||
+    name === "PinnedKeyConfigMismatchError"
+  )
+    return "service";
   if (name === "TransportNetworkError") return "network";
   return "unknown";
 }

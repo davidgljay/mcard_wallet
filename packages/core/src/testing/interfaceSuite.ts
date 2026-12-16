@@ -302,9 +302,27 @@ export function runWalletCoreSuite(name: string, makeCore: MakeCore, caps: Suite
       expect((await core.listServices("0xnone")).status).toBe("not-found");
     });
 
-    it("finishing a recovery that was never started says so", async (ctx) => {
+    it("finishing a recovery that was never started says so, with or without the holder's confirmation", async (ctx) => {
       const core = await open(ctx, "has-cards");
       expect((await core.finishRecovery()).status).toBe("no-recovery");
+      expect((await core.finishRecovery({ acceptLossOfCardsSinceBackup: true })).status).toBe("no-recovery");
+    });
+
+    it("with no unfinished accept, resuming says so and changes nothing", async (ctx) => {
+      const core = await open(ctx, "has-cards");
+      const before = await core.listCards();
+      expect(await core.resumeAcceptInvite()).toEqual({ status: "nothing-to-resume" });
+      expect(await core.listCards()).toHaveLength(before.length);
+      expect((await core.getStartupState()).wallet).toBe("ready");
+    });
+
+    it("completing a backup resolves to a union member; saved means the status is not incomplete", async (ctx) => {
+      const core = await open(ctx, "has-cards");
+      const r = core.completeBackup();
+      if (ni("completeBackup")) return expectNotImplemented(r);
+      const done = await r;
+      expect(["saved", "passkey-cancelled", "failed"]).toContain(done.status);
+      if (done.status === "saved") expect((await core.getBackupStatus()).passkeyBackup).toBe("saved");
     });
 
     it("backup status, alert contacts and extra backups", async (ctx) => {
