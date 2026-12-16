@@ -85,8 +85,8 @@ const PROD: Environment = {
   loginRouterUrl: null,
   chainId: 42161, // Arbitrum One
   myCardsOrigin: "https://my.membershipcard.io",
-  // Prod never runs the mock (selectCore refuses it). Until prod is deployed and pinned, SdkCore refuses to start here
-  // (SdkCoreConfigError), so a prod build fails loudly instead of showing fixture cards.
+  // Prod runs SdkCore unless the build explicitly asks for the mock (EXPO_PUBLIC_WALLET_CORE=mock, see selectCore).
+  // Until prod is deployed and pinned, SdkCore refuses to start here (SdkCoreConfigError) rather than guess.
   core: "sdk",
 };
 
@@ -102,23 +102,18 @@ export function isConfigured(env: Environment): boolean {
   return env.pressUrl !== null && env.walletServiceUrl !== null && env.relayUrl !== null && env.loginRouterUrl !== null;
 }
 
-/** A prod environment that asks for the mock core. Fixed text, safe for the error reporter. */
-export class MockCoreInProdError extends Error {
-  constructor() {
-    super("The prod environment must never run MockCore (fixture cards in place of the holder's own).");
-    this.name = "MockCoreInProdError";
-  }
-}
-
 /**
- * The core the shell should build. `sdk` only when the environment asks for it; nothing falls back to the mock
- * silently. An `sdk` build without the service addresses or the pinned key configs is refused when the shell
- * constructs SdkCore (`SdkCoreConfigError`), so a half-configured build never runs custody code against a guessed
- * setup and never quietly shows fixture data in its place. Dev says `mock` until the dev keys are pinned.
+ * The core the shell should build. Nothing falls back to the mock silently: `sdk` without the service addresses or
+ * the pinned key configs is refused when the shell constructs SdkCore (`SdkCoreConfigError`).
  *
- * Throws `MockCoreInProdError` for a prod environment that asks for `mock`: prod never shows fixture data.
+ * `override` is an explicit build-time choice (the shell reads `EXPO_PUBLIC_WALLET_CORE`). It wins in every
+ * environment, prod included, so the exact build that ships can also be run and tested on MockCore. Without it the
+ * environment's own `core` decides: dev says `mock` until the dev keys are pinned, prod says `sdk`.
  */
-export function selectCore(env: Environment): CoreChoice {
-  if (env.name === "prod" && env.core !== "sdk") throw new MockCoreInProdError();
+export function selectCore(env: Environment, override?: string): CoreChoice {
+  if (override === "mock" || override === "sdk") return override;
+  if (override !== undefined && override !== "") {
+    throw new Error('EXPO_PUBLIC_WALLET_CORE must be "mock" or "sdk".');
+  }
   return env.core === "sdk" ? "sdk" : "mock";
 }

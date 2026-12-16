@@ -7,7 +7,7 @@ import { createDevSecureKeyProvider, FakeAuthenticator } from "@membership-card-
 import { base64UrlToBytes, bytesToBase64Url, hpkeGenerateKeyConfig, keccak256, type PasskeyProvider, type StorageProvider } from "@membership-card-protocol/app-sdk";
 import { decryptKeyring, passkeyOutputFromPrf, saveDeviceCredentialId, unwrapDecryptionKey } from "@membership-card-protocol/wallet-sdk";
 import { describe, expect, it } from "vitest";
-import { getEnvironment, MockCoreInProdError, selectCore, type Environment } from "../config/environment";
+import { getEnvironment, selectCore, type Environment } from "../config/environment";
 import { runWalletCoreSuite, type NotImplementedEntry } from "../testing/interfaceSuite";
 import type { CardView, RecoveryState } from "../wallet-core";
 import { classifyFailure, StorageFailureError } from "./classify";
@@ -249,7 +249,7 @@ describe("SdkCore configuration", () => {
     expect(net.urls).toEqual([]);
   });
 
-  it("dev says mock today; prod never runs the mock; an sdk switch is honoured, never silently swapped for the mock", () => {
+  it("dev says mock today, prod says sdk; an explicit build-time choice wins anywhere; sdk is never silently swapped for the mock", () => {
     const dev = getEnvironment("dev");
     expect(dev.walletServiceKeyConfig).toBeNull();
     expect(dev.pressKeyConfig).toBeNull();
@@ -260,7 +260,11 @@ describe("SdkCore configuration", () => {
     const prod = getEnvironment("prod");
     expect(prod.walletServiceKeyConfig).toBeNull();
     expect(prod.pressKeyConfig).toBeNull();
-    expect(() => selectCore({ ...prod, core: "mock" })).toThrow(MockCoreInProdError);
+    // The same prod build can be run on the mock for testing, but only when asked for explicitly.
+    expect(selectCore(prod, "mock")).toBe("mock");
+    expect(selectCore(dev, "sdk")).toBe("sdk");
+    expect(selectCore(prod, "")).toBe("sdk");
+    expect(() => selectCore(prod, "fake")).toThrow(/mock" or "sdk/);
     // Prod asks for the real core, which refuses to start until prod is deployed and pinned.
     expect(selectCore(prod)).toBe("sdk");
     expect(() => transportConfigFrom(prod)).toThrow(SdkCoreConfigError);
