@@ -6,7 +6,8 @@
   "types": "src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./mock": "./src/mock/index.ts"
+    "./mock": "./src/mock/index.ts",
+    "./sdk": "./src/sdk/index.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
@@ -14,5 +15,10 @@
   },
   "devDependencies": {
     "vitest": "^3.0.0"
+  },
+  "dependencies": {
+    "@membership-card-protocol/app-sdk": "0.0.1-dev.903977d.1797362699",
+    "@membership-card-protocol/verifier": "0.1.0-dev.befc78a.1797356465",
+    "@membership-card-protocol/wallet-sdk": "0.0.1-dev.903977d.1797362744"
   }
 }

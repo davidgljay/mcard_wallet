@@ -19,7 +19,16 @@ export interface SuiteCaps {
   advance?: (ms: number) => Promise<void>;
   /** Real-time wait limit per condition, in ms. Default 5000. */
   timeoutMs?: number;
+  /**
+   * Methods this core refuses with a typed `NotImplementedError` (SdkCore, until the plan step that builds them). Where a
+   * test calls one, it asserts exactly that refusal instead of the result, and skips only the checks that depend on
+   * that result. Every other check in the test still runs. MockCore lists none.
+   */
+  notImplemented?: ReadonlySet<NotImplementedEntry>;
 }
+
+/** A method, or the one branch of a method that is refused while the rest of it works. */
+export type NotImplementedEntry = keyof WalletCore | "acceptInvite:existing-wallet";
 
 export type MakeCore = (opts: { scenario: SuiteScenario }) => WalletCore | null | Promise<WalletCore | null>;
 
@@ -47,6 +56,8 @@ export function runWalletCoreSuite(name: string, makeCore: MakeCore, caps: Suite
       waited += caps.advance ? 250 : 50;
     }
   }
+  const ni = (method: NotImplementedEntry): boolean => caps.notImplemented?.has(method) === true;
+  const expectNotImplemented = (p: Promise<unknown>): Promise<void> => expect(p).rejects.toMatchObject({ name: "NotImplementedError" });
   const link = (kind: "invites" | "logins", c: string, ctx: TestContext): string => {
     const l = (caps.links[kind] as Record<string, string | undefined>)[c];
     return l ?? (ctx.skip() as never);
@@ -120,7 +131,11 @@ export function runWalletCoreSuite(name: string, makeCore: MakeCore, caps: Suite
       const inviteLink = caps.links.invites.ok;
       if (inviteLink) {
         const r = await core.reviewInvite(inviteLink);
-        if (r.status === "ok") await core.acceptInvite(r.invite.id, { displayName: "Lena Ortiz" });
+        if (r.status === "ok") {
+          const accept = core.acceptInvite(r.invite.id, { displayName: "Lena Ortiz" });
+          if (r.invite.walletMode === "existing" && ni("acceptInvite:existing-wallet")) await expectNotImplemented(accept);
+          else await accept;
+        }
         expect(counts.cards).toBe(1);
       }
     });
@@ -136,6 +151,11 @@ export function runWalletCoreSuite(name: string, makeCore: MakeCore, caps: Suite
         if (review.status !== "ok") throw new Error(`review of ${c} was ${review.status}`);
         expect(review.invite.walletMode).toBe(c === "ok" ? "new" : "existing");
         const steps: AcceptProgress[] = [];
+        if (c === "ok-existing" && ni("acceptInvite:existing-wallet")) {
+          await expectNotImplemented(core.acceptInvite(review.invite.id, { displayName: "Lena Ortiz" }, (p) => steps.push(p)));
+          expect(await core.listCards()).toHaveLength(before.length);
+          continue;
+        }
         const res = await core.acceptInvite(review.invite.id, { displayName: "Lena Ortiz" }, (p) => steps.push(p));
         if (res.status !== "ok") throw new Error(`accept was ${res.status}`);
         expect(steps.map((s) => s.step).filter((s, i, a) => a.indexOf(s) === i)).toEqual(expected);
@@ -210,6 +230,7 @@ export function runWalletCoreSuite(name: string, makeCore: MakeCore, caps: Suite
       if (o.status !== "ok") throw new Error(`open was ${o.status}`);
       expect(o.request.cards.map((c) => c.id)).toContain(o.request.defaultCardId);
       expect(o.request.warnings).toEqual([]);
+      if (ni("approveLogin")) return expectNotImplemented(core.approveLogin(o.request.id, { cardId: o.request.defaultCardId }));
       const a = await core.approveLogin(o.request.id, { cardId: o.request.defaultCardId });
       if (a.status !== "ok") throw new Error(`approve was ${a.status}`);
       expect(["form-post", "show-code"]).toContain(a.delivery.kind);
@@ -289,12 +310,15 @@ export function runWalletCoreSuite(name: string, makeCore: MakeCore, caps: Suite
       expect(["saved", "none"]).toContain(b.passkeyBackup);
       expect(["hardware", "software"]).toContain(b.keyProtection);
       expect((await core.setAlertContact("email", "not an email")).status).toBe("invalid-contact");
-      expect((await core.setAlertContact("text", "+44 7700 900123")).status).toBe("ok");
-      expect((await core.addSecurityKeyBackup()).status).toBe("ok");
-      expect((await core.addPaperBackup()).status).toBe("ok");
+      if (ni("setAlertContact")) await expectNotImplemented(core.setAlertContact("text", "+44 7700 900123"));
+      else expect((await core.setAlertContact("text", "+44 7700 900123")).status).toBe("ok");
+      if (ni("addSecurityKeyBackup")) await expectNotImplemented(core.addSecurityKeyBackup());
+      else expect((await core.addSecurityKeyBackup()).status).toBe("ok");
+      if (ni("addPaperBackup")) await expectNotImplemented(core.addPaperBackup());
+      else expect((await core.addPaperBackup()).status).toBe("ok");
       const after = await core.getBackupStatus();
-      expect(after.securityKey).toBe("added");
-      expect(after.paperBackup).toBe("added");
+      if (!ni("addSecurityKeyBackup")) expect(after.securityKey).toBe("added");
+      if (!ni("addPaperBackup")) expect(after.paperBackup).toBe("added");
     });
 
     it("removing the last alert contact is refused", async (ctx) => {
@@ -332,7 +356,8 @@ export function runWalletCoreSuite(name: string, makeCore: MakeCore, caps: Suite
 
     it("support: bug reports and notification preference resolve", async (ctx) => {
       const core = await open(ctx, "has-cards");
-      expect(["sent", "failed"]).toContain((await core.submitBugReport({ description: "The stack looks odd." })).status);
+      if (ni("submitBugReport")) await expectNotImplemented(core.submitBugReport({ description: "The stack looks odd." }));
+      else expect(["sent", "failed"]).toContain((await core.submitBugReport({ description: "The stack looks odd." })).status);
       const c = (await core.listCards())[0] as CardView;
       await expect(core.setNotificationPreference(c.id, true)).resolves.toBeUndefined();
       expect(await core.getOthersCard("0xnobody")).toBeUndefined();

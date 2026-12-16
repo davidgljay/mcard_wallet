@@ -26,5 +26,10 @@
     "globals": "^15.0.0",
     "typescript": "~5.9.2",
     "typescript-eslint": "^8.0.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "@membership-card-protocol/app-sdk": "0.0.1-dev.903977d.1797362699"
+    }
   }
 }
