@@ -103,10 +103,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          sparse-checkout: apps/my-cards/wrangler.jsonc
+          sparse-checkout-cone-mode: false
+          path: src
+      # Deploy from a clean directory: wrangler-action installs wrangler with npm, which fails inside the pnpm workspace.
+      - run: mkdir deploy && cp src/apps/my-cards/wrangler.jsonc deploy/
       - uses: actions/download-artifact@v4
         with:
           name: my-cards-web
-          path: apps/my-cards/dist
+          path: deploy/dist
       - name: Preview alias from branch name
         id: alias
         env:
@@ -118,5 +124,5 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: apps/my-cards
+          workingDirectory: deploy
           command: ${{ github.event_name == 'push' && github.ref_name == 'main' && 'deploy' || format('versions upload --preview-alias {0}', steps.alias.outputs.alias) }}
