@@ -124,5 +124,6 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.175.0"
           workingDirectory: deploy
           command: ${{ github.event_name == 'push' && github.ref_name == 'main' && 'deploy' || format('versions upload --preview-alias {0}', steps.alias.outputs.alias) }}
