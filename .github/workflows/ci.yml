@@ -93,19 +93,37 @@ jobs:
         working-directory: apps/my-cards
         run: eas build --platform android --profile device --non-interactive --no-wait
 
-  # Web preview on Cloudflare Pages project `my-cards-dev`: a branch deploy per PR, production branch is main.
-  # The custom domain my-dev.membershipcard.io is attached to that Pages project by David (dashboard, not CI).
+  # Web build on the Cloudflare Worker `my-cards-dev` (static assets only, config in apps/my-cards/wrangler.jsonc).
+  # Pushes to main deploy it (custom domain my-dev.membershipcard.io, attached by David in the dashboard).
+  # PRs upload a version with a preview alias named after the branch, without changing what the domain serves.
+  # The API token needs Workers Scripts: Edit on the account.
   web-preview:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
     needs: check
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: apps/my-cards/wrangler.jsonc
+          sparse-checkout-cone-mode: false
+          path: src
+      # Deploy from a clean directory: wrangler-action installs wrangler with npm, which fails inside the pnpm workspace.
+      - run: mkdir deploy && cp src/apps/my-cards/wrangler.jsonc deploy/
       - uses: actions/download-artifact@v4
         with:
           name: my-cards-web
-          path: dist
+          path: deploy/dist
+      - name: Preview alias from branch name
+        id: alias
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          alias=$(printf '%s' "$BRANCH" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9-]+/-/g; s/^-+//; s/-+$//' | cut -c1-40 | sed -E 's/-+$//')
+          echo "alias=${alias:-preview}" >> "$GITHUB_OUTPUT"
       - uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy dist --project-name=my-cards-dev --branch=${{ github.head_ref || github.ref_name }}
+          wranglerVersion: "4.175.0"
+          workingDirectory: deploy
+          command: ${{ github.event_name == 'push' && github.ref_name == 'main' && 'deploy' || format('versions upload --preview-alias {0}', steps.alias.outputs.alias) }}

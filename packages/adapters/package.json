@@ -12,7 +12,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@mcard/core": "workspace:*"
+    "@mcard/core": "workspace:*",
+    "@membership-card-protocol/app-sdk": "0.0.1-dev.903977d.1797362699",
+    "@membership-card-protocol/sdk-providers-web": "0.0.1-dev.04e4e23.1797457149"
   },
   "devDependencies": {
     "vitest": "3.2.7"

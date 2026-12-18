@@ -234,8 +234,10 @@ export interface InviteView {
   /**
    * `new`: no wallet here yet, so J4 asks for a name and sets up the phone passkey.
    * `existing`: J4E, name choice then the passkey prompt, no setup.
+   * `recovering`: a recovery of a wallet is waiting on this device (S2X). Accepting is refused until it finishes, so
+   *   the screen should send the person to the recovery instead of setting up a second wallet.
    */
-  readonly walletMode: "new" | "existing";
+  readonly walletMode: "new" | "existing" | "recovering";
 }
 
 /**
@@ -291,6 +293,12 @@ export type AcceptInviteResult =
       readonly retryable: boolean;
       readonly cause: "network" | "storage" | "service" | "unknown";
     };
+
+/**
+ * Result of finishing an accept that stopped after the wallet was set up (`StartupState` `unfinished`).
+ * - `nothing-to-resume`: no accept is unfinished on this device.
+ */
+export type ResumeAcceptResult = AcceptInviteResult | { readonly status: "nothing-to-resume" };
 
 // ---------------------------------------------------------------------------
 // Card login (L1–L4)
@@ -416,8 +424,12 @@ export type MaskedContact = string | null;
 
 /** S2: how safe the cards are from loss. Contains no secret. */
 export interface BackupStatus {
-  /** The synced passkey backup made at setup. `none` means setup did not finish a backup. */
-  readonly passkeyBackup: "saved" | "none";
+  /**
+   * The synced passkey backup made at setup. `none` means setup did not finish a backup. `incomplete` means a backup
+   * exists but does not hold every card: a card accepted after the backup's keyring was uploaded has its key only on
+   * this device, so restoring from the backup would not bring it back. `ui` must not show it as safe.
+   */
+  readonly passkeyBackup: "saved" | "incomplete" | "none";
   /** How this device protects the card keys. `software` is the web build, which `ui` pairs with the "get the phone app" nudge. */
   readonly keyProtection: "hardware" | "software";
   /** Web only in practice: whether the browser may clear this site's data. `unknown` on native. */
@@ -432,6 +444,17 @@ export interface BackupStatus {
   /** Present while someone has started a recovery that has not finished or been cancelled (S2A). */
   readonly recoveryInProgress?: RecoveryAlertView;
 }
+
+/**
+ * Result of bringing an `incomplete` passkey backup up to date (S2).
+ * - `saved`: every card's key is now in the keyring the backup restores.
+ * - `passkey-cancelled`: the phone's prompt was dismissed; nothing changed.
+ * - `failed`: nothing was lost; `retryable` says whether trying again may help.
+ */
+export type CompleteBackupResult =
+  | { readonly status: "saved" }
+  | { readonly status: "passkey-cancelled" }
+  | { readonly status: "failed"; readonly retryable: boolean };
 
 export type AddBackupResult =
   | { readonly status: "ok" }
@@ -486,12 +509,40 @@ export type BeginRecoveryResult =
   | { readonly status: "cancelled-by-user" }
   | { readonly status: "failed"; readonly retryable: boolean };
 
+/** Options for `finishRecovery`. */
+export interface FinishRecoveryOptions {
+  /**
+   * The holder has agreed, after a `confirm-card-loss` result, to recover from this backup even though cards added
+   * since it was made cannot be brought back. Never set it without that agreement.
+   */
+  readonly acceptLossOfCardsSinceBackup?: boolean;
+}
+
 export type FinishRecoveryResult =
-  | { readonly status: "recovered"; readonly cards: readonly CardView[] }
+  | {
+      readonly status: "recovered";
+      readonly cards: readonly CardView[];
+      /**
+       * Cards added after the backup was made: `restored` (they are back too), `none` (there were none), or `lost` (the
+       * holder accepted losing them, see `confirm-card-loss`).
+       */
+      readonly cardsSinceBackup: "restored" | "none" | "lost";
+      /**
+       * Prompt the holder to move the card to a new primary key (card_migration.md): the recovery replaced a device that
+       * may have been lost or stolen with the primary key on it. True after a full (72 h) recovery.
+       */
+      readonly cardMigrationRecommended: boolean;
+    }
   | { readonly status: "too-early"; readonly retryAfterSeconds: number }
   /** No recovery has been started on this device. */
   | { readonly status: "no-recovery" }
   | { readonly status: "cancelled" }
+  /**
+   * The wallet changed after this backup was made, and the cards added since cannot be read with it. Recovering anyway
+   * brings back only the cards the backup holds. Ask the holder; call again with `acceptLossOfCardsSinceBackup` only if
+   * they agree (or use a newer backup). Nothing was changed; the recovery stays ready.
+   */
+  | { readonly status: "confirm-card-loss" }
   | { readonly status: "failed"; readonly retryable: boolean };
 
 // ---------------------------------------------------------------------------
@@ -517,11 +568,14 @@ export type BugReportResult = { readonly status: "sent" } | { readonly status: "
  * - `none`: no wallet on this device (C0). Includes a browser whose data was cleared.
  * - `ready`: cards are held.
  * - `recovering`: a 72 h recovery was started on this device (S2X waiting).
+ * - `unfinished`: a wallet was set up on this device for an invite, but the card was not added yet (the accept stopped
+ *   after setup). `resumeAcceptInvite` finishes it; never offer a new setup here.
  */
 export type StartupState =
   | { readonly wallet: "none" }
   | { readonly wallet: "ready"; readonly cardCount: number }
-  | { readonly wallet: "recovering"; readonly readyAt: string };
+  | { readonly wallet: "recovering"; readonly readyAt: string }
+  | { readonly wallet: "unfinished"; readonly communityName: string; readonly typeLabel: string };
 
 // ---------------------------------------------------------------------------
 // The interface
@@ -634,6 +688,16 @@ export interface WalletCore {
   ): Promise<AcceptInviteResult>;
 
   /**
+   * Finishes an accept that stopped after the wallet was set up (`StartupState` `unfinished`, or a `failed` accept):
+   * finishes the card if the chain already has it, otherwise resubmits the card's signed claim unchanged; when no claim
+   * was signed yet, adds the card with the same card key. `could-not-verify`: the press refused the claim and the offer
+   * no longer passes review, so the unfinished card is dropped (the wallet stays). Never sets up a second wallet.
+   * Screens: C0 / J4S (resume), J5.
+   * SDK under it: `WalletCreatedClaimFailedError.resubmitClaim`; a scoped existing-wallet accept (not in wallet-sdk yet).
+   */
+  resumeAcceptInvite(onProgress?: (progress: AcceptProgress) => void): Promise<ResumeAcceptResult>;
+
+  /**
    * Remembers whether the holder wants to hear from this community. v1 stores the choice only; the platform's
    * permission prompt and push come in v1.1 through the notifications adapter.
    * Screens: J5N.
@@ -693,6 +757,14 @@ export interface WalletCore {
   watchBackupStatus(listener: (status: BackupStatus) => void): Unsubscribe;
 
   /**
+   * Brings an `incomplete` passkey backup up to date: asks the phone to confirm (passkey prompt), then makes sure the
+   * wallet service holds every card key this device has. Resolves `saved` straight away when nothing is missing.
+   * Screens: S2 (incomplete backup).
+   * SDK under it: `wallet-sdk.backUpKeyring` (a scoped unlock and `syncKeyringWithService`, inside the SDK).
+   */
+  completeBackup(): Promise<CompleteBackupResult>;
+
+  /**
    * Adds a security key (YubiKey) as a second backup.
    * Screens: S2.
    * SDK under it: `wallet-sdk.registerBackup` (type `yubikey`) with `YubiKeyProvider.deriveWrappingKey`.
@@ -750,7 +822,7 @@ export interface WalletCore {
    * SDK under it: `wallet-sdk.releaseRecoveryKey`, `fetchKeyringBlob`, `recoverWallet`.
    * CUSTODY: as `beginRecovery`. Written in step 2.4.
    */
-  finishRecovery(): Promise<FinishRecoveryResult>;
+  finishRecovery(options?: FinishRecoveryOptions): Promise<FinishRecoveryResult>;
 
   // ---- Support ----
 

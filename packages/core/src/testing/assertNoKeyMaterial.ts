@@ -9,7 +9,7 @@ export const ALLOWED_KEY_LIKE_NAMES: ReadonlySet<string> = new Set([
   "keyProtection",
   // `BackupStatus.securityKey`: "added" | "not-added" | "unavailable". Whether a security key backup exists.
   "securityKey",
-  // `BackupStatus.passkeyBackup`: "saved" | "none". The name contains "key" only through "passkey"; the value is an enum.
+  // `BackupStatus.passkeyBackup`: "saved" | "incomplete" | "none". The name contains "key" only through "passkey"; the value is an enum.
   "passkeyBackup",
 ]);
 

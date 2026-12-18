@@ -1,0 +1,14 @@
+// Dev web build of My Cards, served as Workers static assets (no Worker script).
+// The Worker `my-cards-dev` and its custom domain my-dev.membershipcard.io are set up by David in the dashboard.
+// CI deploys `dist` (the `expo export -p web` output); dist/_headers carries the CSP and is honoured by Workers assets.
+{
+  "name": "my-cards-dev",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "workers_dev": true,
+  "preview_urls": true
+}

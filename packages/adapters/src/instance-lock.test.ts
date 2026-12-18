@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createInProcessLock } from "./in-process-lock";
-import { LockAbortedError, LockTimeoutError, cardLockName, walletLockName, type InstanceLock } from "./instance-lock";
+import { APP_LOCK_NAME_SHAPE, appLockName } from "@mcard/core/sdk";
+import { LOCK_NAME_SHAPE, LockAbortedError, LockTimeoutError, assertLockName, cardLockName, walletLockName, type InstanceLock } from "./instance-lock";
 import { createWebInstanceLock, type ChannelLike, type LockManagerLike, type StorageLike, type WebLockDeps } from "./instance-lock-web-core";
 
 const tick = () => new Promise<void>((r) => setImmediate(r));
@@ -509,5 +510,26 @@ describe("web lock: no browser support at all", () => {
     const a = await lock.acquire("mcard:wallet");
     expect(await settled(lock.acquire("mcard:wallet"))).toBe(false);
     a.release();
+  });
+});
+
+describe("SdkCore's lock names (wallet-sdk's names mapped for this lock)", () => {
+  it("core's copy of the name pattern is this lock's (core may not import adapters, so it keeps its own)", () => {
+    expect(APP_LOCK_NAME_SHAPE.source).toBe(LOCK_NAME_SHAPE.source);
+    expect(APP_LOCK_NAME_SHAPE.flags).toBe(LOCK_NAME_SHAPE.flags);
+  });
+
+  it("wallet-sdk's keyring lock name is refused as is, and accepted once mapped; distinct names stay distinct", async () => {
+    const sdkName = "membership-card-protocol/card-key/keyring";
+    expect(() => assertLockName(sdkName)).toThrow(TypeError);
+    const mapped = appLockName(sdkName);
+    expect(() => assertLockName(mapped)).not.toThrow();
+    expect(await createInProcessLock().withLock(mapped, () => "ran")).toBe("ran");
+    // Names that differ only in characters the mapping replaces still map apart; a long one stays within 200.
+    expect(appLockName("a/b")).not.toBe(appLockName("a_b"));
+    expect(appLockName("a/b")).not.toBe(appLockName("a b"));
+    const long = appLockName("x/".repeat(500));
+    expect(long.length).toBeLessThanOrEqual(200);
+    expect(() => assertLockName(long)).not.toThrow();
   });
 });

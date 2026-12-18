@@ -84,7 +84,7 @@ async function browserCheck(dist, chrome, paths) {
   const server = await serve(dist);
   const base = `http://127.0.0.1:${server.address().port}`;
   const profile = mkdtempSync(join(tmpdir(), "mcard-csp-"));
-  const proc = spawn(chrome, ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-extensions", "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  const proc = spawn(chrome, ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-extensions", "--no-first-run", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], detached: true });
   try {
     const wsUrl = await new Promise((ok, fail) => {
       let buf = "";
@@ -153,9 +153,25 @@ async function browserCheck(dist, chrome, paths) {
     if (probe.result.value !== "undefined") problems.push("negative control failed: an injected inline script ran, so the CSP is not being enforced");
     ws.close();
   } finally {
-    proc.kill("SIGKILL");
+    // kill() only sends the signal: wait for Chrome to exit, or its last writes to the
+    // profile race the removal (ENOTEMPTY in CI). Retries cover child processes that
+    // outlive the browser by a moment.
+    // Chrome runs in its own process group (detached), so this kills its helper
+    // processes too (renderer, crashpad), which otherwise keep writing to the profile.
+    const exited = proc.exitCode !== null || proc.signalCode !== null ? Promise.resolve() : new Promise((r) => proc.once("exit", r));
+    try {
+      process.kill(-proc.pid, "SIGKILL");
+    } catch {
+      proc.kill("SIGKILL");
+    }
+    await Promise.race([exited, new Promise((r) => setTimeout(r, 5000).unref())]);
     server.close();
-    rmSync(profile, { recursive: true, force: true });
+    try {
+      rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    } catch (e) {
+      // Removing the throwaway profile is housekeeping, not part of the check.
+      console.warn(`check-csp: could not remove ${profile}: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
   return problems;
 }

@@ -1,9 +1,11 @@
-import type { WalletCore } from "@mcard/core";
+import { createErrorReporter, getEnvironment } from "@mcard/core";
 import { getSecureRandom } from "@mcard/adapters";
 import { Hello } from "@mcard/ui";
+import { createWalletCore } from "../src/walletCore";
 
-// Placeholder, to show the app can use @mcard/core. Only `kind` is needed until MockCore exists.
-const core: Pick<WalletCore, "kind"> = { kind: "mock" };
+// Placeholder home. The shell's one core, picked by the environment's `core` switch (MockCore until the dev key is pinned).
+const reporter = createErrorReporter();
+const core = createWalletCore(getEnvironment("dev"), { reportError: (e) => reporter.capture(e) });
 
 function randomCheck(): string {
   try {
