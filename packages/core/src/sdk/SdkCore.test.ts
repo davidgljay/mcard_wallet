@@ -111,7 +111,7 @@ async function withCard(world: ReturnType<typeof newWorld>, link: string, d?: De
 const syncedCredentialOf = (auth: FakeAuthenticator) => auth.credentials.reduce((x, y) => (y.userHandle.length > x.userHandle.length ? y : x));
 
 /**
- * The wallet's decryption key and primary private key, taken back out of the synced passkey backup the fake service
+ * The wallet's decryption key and account private key, taken back out of the synced passkey backup the fake service
  * holds (the PRF output the authenticator gives for the synced passkey unwraps it), for scanning stored records.
  */
 function secretsOf(world: ReturnType<typeof newWorld>, acct: FakeAccount, auth: FakeAuthenticator) {
@@ -121,9 +121,9 @@ function secretsOf(world: ReturnType<typeof newWorld>, acct: FakeAccount, auth: 
   const keyring = world.services.keyrings.get(backup.keyringId);
   if (!keyring) throw new Error("no keyring stored");
   const decryptionKey = unwrapDecryptionKey(base64UrlToBytes(backup.wrappedBlob), passkeyOutputFromPrf(auth.prfFor(syncedCredentialOf(auth).id)));
-  const primary = decryptKeyring(base64UrlToBytes(keyring), decryptionKey).find((e) => e.cardAddress === acct.cardHash);
-  if (!primary) throw new Error("no primary key in the keyring");
-  return { decryptionKey, primarySecretKey: primary.privateKey };
+  const account = decryptKeyring(base64UrlToBytes(keyring), decryptionKey).find((e) => e.cardAddress === acct.walletId);
+  if (!account) throw new Error("no account key in the keyring");
+  return { decryptionKey, accountSecretKey: account.privateKey };
 }
 
 const toHex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
@@ -433,30 +433,30 @@ describe("SdkCore accept (new wallet)", () => {
     // Durable storage was asked for before the wallet was written.
     expect(durable).toEqual(["asked"]);
 
-    // Our records: fixed field sets, and no secret the service or SDK handled. The decryption key and the primary
+    // Our records: fixed field sets, and no secret the service or SDK handled. The decryption key and the account
     // private key are taken back out of the backup with the synced passkey's PRF output, so the scan is not vacuous.
     const acct = world.services.accounts.values().next().value as FakeAccount;
     const secrets = secretsOf(world, acct, d.auth as FakeAuthenticator);
     expect(secrets.decryptionKey.length).toBe(32);
     // The service's current keyring holds the card's key (what recovery merges into the backup's keyring).
     const current = decryptKeyring(base64UrlToBytes(world.services.keyrings.get(acct.keyringId) as string), secrets.decryptionKey);
-    expect(current.map((e) => e.cardAddress)).toEqual([acct.cardHash, (storedCards(d)[0] as { address: string }).address]);
+    expect(current.map((e) => e.cardAddress)).toEqual([acct.walletId, (storedCards(d)[0] as { address: string }).address]);
     // The wallet record names the synced backup the setup registered.
     expect((bytesToJson(d.storage.store.get(STORE_KEYS.wallet) as Uint8Array) as { syncedPasskeyBackupId: string }).syncedPasskeyBackupId).toBe(acct.backups[0]);
-    expect(secrets.primarySecretKey.length).toBeGreaterThan(1000);
+    expect(secrets.accountSecretKey.length).toBeGreaterThan(1000);
     for (const [k, v] of d.storage.store) {
       if (!k.startsWith("mcard-wallet:")) continue;
       const text = JSON.stringify(bytesToJson(v));
       expect(text).not.toContain(acct.serviceSecret);
       expect(text).not.toMatch(/session-\d+/);
-      for (const secret of [secrets.decryptionKey, secrets.primarySecretKey]) expectNoTrace(v, text, secret);
+      for (const secret of [secrets.decryptionKey, secrets.accountSecretKey]) expectNoTrace(v, text, secret);
     }
     // The scan finds a planted key: raw bytes, hex and base64url.
     expect(() => expectNoTrace(secrets.decryptionKey, "", secrets.decryptionKey)).toThrow();
-    expect(() => expectNoTrace(new Uint8Array(), JSON.stringify({ x: toHex(secrets.primarySecretKey) }), secrets.primarySecretKey)).toThrow();
-    expect(() => expectNoTrace(new Uint8Array(), JSON.stringify({ x: bytesToBase64Url(secrets.primarySecretKey.slice(1)) }), secrets.primarySecretKey)).toThrow();
+    expect(() => expectNoTrace(new Uint8Array(), JSON.stringify({ x: toHex(secrets.accountSecretKey) }), secrets.accountSecretKey)).toThrow();
+    expect(() => expectNoTrace(new Uint8Array(), JSON.stringify({ x: bytesToBase64Url(secrets.accountSecretKey.slice(1)) }), secrets.accountSecretKey)).toThrow();
     const wallet = bytesToJson(d.storage.store.get(STORE_KEYS.wallet) as Uint8Array) as Record<string, unknown>;
-    expect(Object.keys(wallet).sort()).toEqual(["cardHash", "createdAt", "syncedPasskeyBackupId", "v", "yubiKeyBackupId"]);
+    expect(Object.keys(wallet).sort()).toEqual(["createdAt", "syncedPasskeyBackupId", "v", "walletId", "yubiKeyBackupId"]);
     const card = storedCards(d)[0] as unknown as Record<string, unknown>;
     expect(Object.keys(card).sort()).toEqual(
       ["acceptedAt", "address", "communityName", "hasServices", "holderName", "id", "inBackup", "issuerPubkey", "notify", "pubkey", "typeLabel", "v"].sort()
@@ -570,11 +570,12 @@ describe("SdkCore accept (new wallet)", () => {
     await expect(noChain.core.reviewInvite(hostOffer(world.services, world.chain).hostedLink)).rejects.toBeInstanceOf(NotImplementedError);
     const noOffers = await device(world, { options: { chain: { verifier: world.chain.verifier, context: world.chain.context } } });
     await expect(noOffers.core.reviewInvite(hostOffer(world.services, world.chain).hostedLink)).rejects.toBeInstanceOf(NotImplementedError);
+    // Setup makes no card, so a new wallet no longer needs the wallet app card identity: an accept without it works.
     const noApp = await device(world, { options: { walletAppCard: undefined } });
     const r = await noApp.core.reviewInvite(hostOffer(world.services, world.chain).hostedLink);
     if (r.status !== "ok") throw new Error(r.status);
-    await expect(noApp.core.acceptInvite(r.invite.id, { displayName: "Lena Ortiz" })).rejects.toBeInstanceOf(NotImplementedError);
-    expect(world.services.accounts.size).toBe(0);
+    expect((await noApp.core.acceptInvite(r.invite.id, { displayName: "Lena Ortiz" })).status).toBe("ok");
+    expect(world.services.accounts.size).toBe(1);
   });
 });
 
@@ -696,8 +697,8 @@ describe("SdkCore backup status (H1)", () => {
     // wallet-sdk's backUpKeyring runs for real: one passkey prompt, then one keyring-only PUT of the merged keyring.
     expect(await w.d.core.completeBackup()).toEqual({ status: "saved" });
     expect(w.asserts()).toBe(assertsBefore + 1);
-    expect(w.world.services.keyringPuts.slice(putsBefore)).toEqual([{ cardHash: w.acct.cardHash, kind: "keyring-only", status: 200 }]);
-    expect(serviceKeyringAddresses(w.world, w.acct, w.auth)).toEqual(expect.arrayContaining([w.acct.cardHash, w.card.address]));
+    expect(w.world.services.keyringPuts.slice(putsBefore)).toEqual([{ walletId: w.acct.walletId, kind: "keyring-only", status: 200 }]);
+    expect(serviceKeyringAddresses(w.world, w.acct, w.auth)).toEqual(expect.arrayContaining([w.acct.walletId, w.card.address]));
     expect(w.inBackup()).toEqual([true]);
     expect((await w.d.core.getBackupStatus()).passkeyBackup).toBe("saved");
     expect(w.d.errors).toEqual([]);
@@ -833,15 +834,15 @@ describe("SdkCore accept stopped after setup (H2)", () => {
     expect(await d.core.getStartupState()).toEqual({ wallet: "unfinished", communityName: "Maple Street Farm", typeLabel: "Member" });
     expect(await d.core.listCards()).toEqual([]);
     const acct = world.services.accounts.values().next().value as FakeAccount;
-    const wallet = bytesToJson(d.storage.store.get(STORE_KEYS.wallet) as Uint8Array) as { cardHash: string; syncedPasskeyBackupId: string };
-    expect(wallet.cardHash).toBe(acct.cardHash);
+    const wallet = bytesToJson(d.storage.store.get(STORE_KEYS.wallet) as Uint8Array) as { walletId: string; syncedPasskeyBackupId: string };
+    expect(wallet.walletId).toBe(acct.walletId);
     expect(wallet.syncedPasskeyBackupId).toBe(acct.backups[0]);
     const pending = bytesToJson(d.storage.store.get(STORE_KEYS.pendingCard) as Uint8Array) as { claim: { submission: { recipient_signature: string } } };
     expect(typeof pending.claim.submission.recipient_signature).toBe("string");
     // The pending record is public data only.
     const secrets = secretsOf(world, acct, d.auth as FakeAuthenticator);
     const raw = d.storage.store.get(STORE_KEYS.pendingCard) as Uint8Array;
-    for (const secret of [secrets.decryptionKey, secrets.primarySecretKey]) expectNoTrace(raw, JSON.stringify(bytesToJson(raw)), secret);
+    for (const secret of [secrets.decryptionKey, secrets.accountSecretKey]) expectNoTrace(raw, JSON.stringify(bytesToJson(raw)), secret);
     expect(JSON.stringify(bytesToJson(raw))).not.toMatch(/session-\d+/);
     // The card key was already in the service's keyring before the claim was signed.
     expect(world.services.keyringPuts.at(-1)).toMatchObject({ kind: "keyring-only", status: 200 });
@@ -974,7 +975,7 @@ describe("SdkCore recovery end to end (M2)", () => {
     unsub();
     if (done.status !== "recovered") throw new Error(`finish was ${JSON.stringify(done)}; errors: ${b.errors.map((e) => String(e)).join(" | ")}`);
     expect(done.cardMigrationRecommended).toBe(true);
-    // The backup's keyring (setup's: primary key only) merged with the account's current one, which holds the card
+    // The backup's keyring (setup's: account key only) merged with the account's current one, which holds the card
     // accepted after setup: the card is back, under the same key.
     expect(done.cardsSinceBackup).toBe("restored");
     expect(done.cards).toHaveLength(1);
@@ -986,7 +987,7 @@ describe("SdkCore recovery end to end (M2)", () => {
     expect(await b.core.getStartupState()).toEqual({ wallet: "ready", cardCount: 1 });
     expect(b.storage.store.has(STORE_KEYS.recovery)).toBe(false);
     const wallet = bytesToJson(b.storage.store.get(STORE_KEYS.wallet) as Uint8Array) as Record<string, unknown>;
-    expect(wallet.cardHash).toBe(rec.cardHash);
+    expect(wallet.walletId).toBe(rec.walletId);
     // After the rotation the old backup wraps a dead key.
     expect(wallet.syncedPasskeyBackupId).toBeNull();
     expect((await b.core.getBackupStatus()).passkeyBackup).toBe("none");
@@ -1001,7 +1002,7 @@ describe("SdkCore recovery end to end (M2)", () => {
     const rec = world.services.recoveries.get(started.status === "waiting" ? started.id : "");
     if (!rec) throw new Error("no recovery");
     rec.releaseIn = 0;
-    const acct = world.services.accounts.get(rec.cardHash) as FakeAccount;
+    const acct = world.services.accounts.get(rec.walletId) as FakeAccount;
     const goodId = acct.keyringId;
     const goodBlob = world.services.keyrings.get(goodId) as string;
 
@@ -1012,7 +1013,7 @@ describe("SdkCore recovery end to end (M2)", () => {
 
     // The wallet key changed after this backup was made: the current keyring is intact but opens under another key.
     const otherKey = new Uint8Array(32).fill(7);
-    const unreadable = encryptKeyring([{ cardAddress: acct.cardHash, privateKey: new Uint8Array(2560).fill(1) }], otherKey);
+    const unreadable = encryptKeyring([{ cardAddress: acct.walletId, privateKey: new Uint8Array(2560).fill(1) }], otherKey);
     const unreadableId = keccak256(unreadable);
     world.services.keyrings.set(unreadableId, bytesToBase64Url(unreadable));
     acct.keyringId = unreadableId;
@@ -1038,7 +1039,8 @@ describe("SdkCore recovery end to end (M2)", () => {
     const rec = world.services.recoveries.get(started.status === "waiting" ? started.id : "");
     if (!rec) throw new Error("no recovery");
     rec.releaseIn = 0;
-    for (const options of [{ chain: undefined }, { walletAppCard: undefined }]) {
+    // Only the chain is needed up front (to index the recovered cards); recovery makes no card, so no app card identity.
+    for (const options of [{ chain: undefined }]) {
       const same = await device(world, { passkeys: b.auth, storage: b.storage, options });
       await expect(same.core.finishRecovery()).rejects.toBeInstanceOf(NotImplementedError);
     }
@@ -1062,7 +1064,7 @@ async function unfinishedAccept(world: ReturnType<typeof newWorld>, link: string
 }
 
 const pendingOf = (d: Device) => bytesToJson(d.storage.store.get(STORE_KEYS.pendingCard) as Uint8Array) as Record<string, unknown> & {
-  cardHash: string;
+  walletId: string;
   claim: { submission: { claim_payload: { offer: Record<string, unknown>; recipient_pubkey: string } }; cardPubkey: string };
 };
 const setPending = (d: Device, p: unknown) => d.storage.store.set(STORE_KEYS.pendingCard, new TextEncoder().encode(JSON.stringify(p)));
@@ -1140,7 +1142,7 @@ describe("SdkCore resume is not a blind resubmit (H1, L2, L3)", () => {
   it("a pending card recorded for another wallet is never resumed", async () => {
     const world = newWorld();
     const d = await unfinishedAccept(world, hostOffer(world.services, world.chain).hostedLink);
-    setPending(d, { ...pendingOf(d), cardHash: "ab".repeat(32) });
+    setPending(d, { ...pendingOf(d), walletId: "ab".repeat(32) });
     expect(await d.core.resumeAcceptInvite()).toEqual({ status: "failed", retryable: false, cause: "unknown" });
     expect(world.services.claims).toHaveLength(0);
     expect(world.services.calls.filter((c) => c.startsWith("press POST /api/open-offer/claim"))).toHaveLength(1);
@@ -1223,12 +1225,12 @@ describe("SdkCore accept guards (M2)", () => {
     if (r.status !== "ok") throw new Error(r.status);
     const other = mlDsa44GenerateKeypair();
     const otherAddress = keccak256(other.publicKey);
-    world.services.beforeKeyringOnlyPut = (cardHash) => {
-      const acct = world.services.accounts.get(cardHash) as FakeAccount;
+    world.services.beforeKeyringOnlyPut = (walletId) => {
+      const acct = world.services.accounts.get(walletId) as FakeAccount;
       const secrets = secretsOf(world, acct, d.auth as FakeAuthenticator);
       const blob = encryptKeyring(
         [
-          { cardAddress: acct.cardHash, privateKey: secrets.primarySecretKey },
+          { cardAddress: acct.walletId, privateKey: secrets.accountSecretKey },
           { cardAddress: otherAddress, privateKey: other.secretKey },
         ],
         secrets.decryptionKey
@@ -1245,7 +1247,7 @@ describe("SdkCore accept guards (M2)", () => {
     const acct = world.services.accounts.values().next().value as FakeAccount;
     const secrets = secretsOf(world, acct, d.auth as FakeAuthenticator);
     const current = decryptKeyring(base64UrlToBytes(world.services.keyrings.get(acct.keyringId) as string), secrets.decryptionKey);
-    expect(current.map((e) => e.cardAddress).sort()).toEqual([acct.cardHash, otherAddress, (storedCards(d)[0] as { address: string }).address].sort());
+    expect(current.map((e) => e.cardAddress).sort()).toEqual([acct.walletId, otherAddress, (storedCards(d)[0] as { address: string }).address].sort());
     expect(world.services.claims).toHaveLength(1);
   });
 });
@@ -1266,7 +1268,7 @@ async function readyRecovery(world: ReturnType<typeof newWorld>) {
   const rec = world.services.recoveries.get(r.started.status === "waiting" ? r.started.id : "");
   if (!rec) throw new Error("no recovery");
   rec.releaseIn = 0;
-  return { ...r, rec, acct: world.services.accounts.get(rec.cardHash) as FakeAccount };
+  return { ...r, rec, acct: world.services.accounts.get(rec.walletId) as FakeAccount };
 }
 
 /** Puts a key that never became a card into the account's current keyring (as a key staged for an offer never claimed). */
@@ -1332,7 +1334,7 @@ describe("SdkCore recovered card index (M1, L1)", () => {
   it("acceptLossOfCardsSinceBackup counts only after this recovery asked (confirm-card-loss)", async () => {
     const world = newWorld();
     const { b, acct } = await readyRecovery(world);
-    const unreadable = encryptKeyring([{ cardAddress: acct.cardHash, privateKey: new Uint8Array(2560).fill(1) }], new Uint8Array(32).fill(7));
+    const unreadable = encryptKeyring([{ cardAddress: acct.walletId, privateKey: new Uint8Array(2560).fill(1) }], new Uint8Array(32).fill(7));
     acct.keyringId = keccak256(unreadable);
     world.services.keyrings.set(acct.keyringId, bytesToBase64Url(unreadable));
     // Asked for up front, without the holder having been asked: ignored, so the holder is asked.
@@ -1349,7 +1351,7 @@ describe("the fake wallet service's keyring PUT follows the real one (M3)", () =
   const keyringOnly = (world: ReturnType<typeof newWorld>, acct: FakeAccount, token: string, extra: Record<string, unknown> = {}) =>
     world.services.walletService(
       "PUT",
-      `/accounts/${acct.cardHash}/keyring`,
+      `/accounts/${acct.walletId}/keyring`,
       { challenge: "c", signature: "s", new_encrypted_keyring_blob: "AA", expected_keyring_id: acct.keyringId, rotate_service_secret: false, ...extra },
       { authorization: `Bearer ${token}` }
     );
@@ -1358,7 +1360,7 @@ describe("the fake wallet service's keyring PUT follows the real one (M3)", () =
     const world = newWorld();
     const { b, acct } = await readyRecovery(world);
     const oldDevice = acct.deviceCredentialId;
-    const oldTokens = world.services.sessionTokensFor(acct.cardHash);
+    const oldTokens = world.services.sessionTokensFor(acct.walletId);
     expect(oldTokens.length).toBeGreaterThan(0);
     // Before: the session passes (the made-up challenge fails later, not the session).
     const before = keyringOnly(world, acct, oldTokens[0] as string);
@@ -1366,13 +1368,13 @@ describe("the fake wallet service's keyring PUT follows the real one (M3)", () =
     expect((await b.core.finishRecovery()).status).toBe("recovered");
     expect(acct.deviceCredentialId).not.toBe(oldDevice);
     // Every session issued before the rotation is gone (not merely unusable because its device was removed).
-    expect(world.services.sessionTokensFor(acct.cardHash).filter((t) => oldTokens.includes(t))).toEqual([]);
+    expect(world.services.sessionTokensFor(acct.walletId).filter((t) => oldTokens.includes(t))).toEqual([]);
     for (const t of oldTokens) {
       const after = keyringOnly(world, acct, t);
       expect(after.status).toBe(401);
       expect((after.body as { error: string }).error).toMatch(/session/);
     }
-    expect(world.services.walletService("POST", "/auth/passkey/challenge", { card_hash: acct.cardHash, credential_id: oldDevice }, {}).status).toBe(404);
+    expect(world.services.walletService("POST", "/auth/passkey/challenge", { wallet_id: acct.walletId, credential_id: oldDevice }, {}).status).toBe(404);
   });
 
   it("a device's wrapper is installed only from its own session (403 otherwise)", async () => {
@@ -1380,7 +1382,7 @@ describe("the fake wallet service's keyring PUT follows the real one (M3)", () =
     const d = await withCard(world, hostOffer(world.services, world.chain).hostedLink);
     void d;
     const acct = world.services.accounts.values().next().value as FakeAccount;
-    const [token] = world.services.sessionTokensFor(acct.cardHash);
+    const [token] = world.services.sessionTokensFor(acct.walletId);
     const r = keyringOnly(world, acct, token as string, { device: { webauthn_credential_id: "another-device", device_wrapper: "AA" } });
     expect(r.status).toBe(403);
   });
@@ -1391,7 +1393,7 @@ describe("the fake wallet service's keyring PUT follows the real one (M3)", () =
     const acct = world.services.accounts.values().next().value as FakeAccount;
     const r = world.services.walletService(
       "PUT",
-      `/accounts/${acct.cardHash}/keyring`,
+      `/accounts/${acct.walletId}/keyring`,
       { challenge: "c", signature: "s", new_encrypted_keyring_blob: "AA", expected_keyring_id: acct.keyringId, recovery_id: "not-a-uuid", device: { webauthn_credential_id: "x", device_wrapper: "AA" } },
       {}
     );
@@ -1407,7 +1409,7 @@ describe("the fake wallet service's keyring PUT follows the real one (M3)", () =
       const { b, rec, acct } = await readyRecovery(world);
       (change as (r: typeof rec) => void)(rec);
       const device0 = acct.deviceCredentialId;
-      const tokens = world.services.sessionTokensFor(acct.cardHash);
+      const tokens = world.services.sessionTokensFor(acct.walletId);
       const keyring0 = acct.keyringId;
       expect((await b.core.finishRecovery()).status).toBe("failed");
       const rotation = world.services.keyringPuts.filter((p) => p.kind === "rotation");
@@ -1415,7 +1417,7 @@ describe("the fake wallet service's keyring PUT follows the real one (M3)", () =
       expect(rotation[0]?.error).toContain(prefix);
       expect(acct.deviceCredentialId).toBe(device0);
       expect(acct.keyringId).toBe(keyring0);
-      expect(world.services.sessionTokensFor(acct.cardHash)).toEqual(tokens);
+      expect(world.services.sessionTokensFor(acct.walletId)).toEqual(tokens);
       expect(b.errors.length).toBeGreaterThan(0);
     });
   }

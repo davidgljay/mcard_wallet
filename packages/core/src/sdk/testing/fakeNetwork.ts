@@ -65,8 +65,8 @@ const uuid = (): string => {
 // ---------------------------------------------------------------------------------------------------------------------
 
 export interface FakeAccount {
-  cardHash: string;
-  primaryPublicKey: Uint8Array;
+  walletId: string;
+  accountPublicKey: Uint8Array;
   serviceSecret: string;
   keyringId: string;
   /**
@@ -84,7 +84,7 @@ export interface FakeAccount {
 
 export interface FakeRecovery {
   id: string;
-  cardHash: string;
+  walletId: string;
   backupId: string;
   status: "pending" | "released" | "cancelled";
   /** Seconds until release. Set to 0 to let the release go through (the 72 hours have passed). */
@@ -98,7 +98,7 @@ export interface FakeRecovery {
 
 /** A session: bound to the device whose credential it was issued for (setup, passkey login, a recovery's rotation). */
 interface FakeSession {
-  cardHash: string;
+  walletId: string;
   credentialId: string | null;
 }
 
@@ -127,7 +127,7 @@ export class FakeServices {
    */
   requireNotificationChannel = true;
   /** Every keyring PUT and how it ended, in order (`kind`: what the body asked for; `status`: the answer). */
-  readonly keyringPuts: { cardHash: string; kind: "keyring-only" | "device" | "rotation"; status: number; error?: string }[] = [];
+  readonly keyringPuts: { walletId: string; kind: "keyring-only" | "device" | "rotation"; status: number; error?: string }[] = [];
   /** The next this many keyring-only PUTs fail with 503 (a wallet service that is down), before any check. */
   failKeyringOnlyPuts = 0;
   /** The next this many open-offer claims fail with 503 at the press, before the claim is recorded. */
@@ -138,29 +138,29 @@ export class FakeServices {
    */
   loseClaimResponses = 0;
   /** Called once, before the next keyring-only PUT is checked (for example to let another device replace the keyring). */
-  beforeKeyringOnlyPut: ((cardHash: string) => void) | undefined;
+  beforeKeyringOnlyPut: ((walletId: string) => void) | undefined;
   private sessions = new Map<string, FakeSession>();
-  /** Signed-action challenges issued by `POST /accounts/{card_hash}/keyring/challenge`, unused (challenge -> card_hash). */
+  /** Signed-action challenges issued by `POST /accounts/{wallet_id}/keyring/challenge`, unused (challenge -> wallet_id). */
   private challenges = new Map<string, string>();
   /** Recoveries whose one rotation was spent. */
   private spentRecoveries = new Set<string>();
 
   /**
-   * `PUT /accounts/{card_hash}/keyring` (wallet-service src/routes/keyring-put.ts): the whole body is a `keyring-update`
+   * `PUT /accounts/{wallet_id}/keyring` (wallet-service src/routes/keyring-put.ts): the whole body is a `keyring-update`
    * signed action over a fresh keyring challenge; `expected_keyring_id` must name the current keyring (409
    * `stale_keyring` otherwise); a rotation needs a released recovery of this account, used once, and a `device`; any
    * other update needs a session of this card. Only a rotation changes `service_secret`.
    */
-  private putKeyring(cardHash: string, body: Json, headers: Record<string, string>): Reply {
+  private putKeyring(walletId: string, body: Json, headers: Record<string, string>): Reply {
     const rotate = body.rotate_service_secret ?? true;
     const kind = rotate === true ? "rotation" : body.device !== undefined ? "device" : "keyring-only";
-    const r = this.putKeyringOutcome(cardHash, body, headers, rotate === true, kind);
+    const r = this.putKeyringOutcome(walletId, body, headers, rotate === true, kind);
     const error = (r.body as { error?: unknown } | undefined)?.error;
-    this.keyringPuts.push({ cardHash, kind, status: r.status, ...(typeof error === "string" ? { error } : {}) });
+    this.keyringPuts.push({ walletId, kind, status: r.status, ...(typeof error === "string" ? { error } : {}) });
     return r;
   }
 
-  private putKeyringOutcome(cardHash: string, body: Json, headers: Record<string, string>, rotate: boolean, kind: "keyring-only" | "device" | "rotation"): Reply {
+  private putKeyringOutcome(walletId: string, body: Json, headers: Record<string, string>, rotate: boolean, kind: "keyring-only" | "device" | "rotation"): Reply {
     if (kind === "keyring-only" && this.failKeyringOnlyPuts > 0) {
       this.failKeyringOnlyPuts -= 1;
       return reply(503, { error: "unavailable" });
@@ -168,7 +168,7 @@ export class FakeServices {
     if (kind === "keyring-only" && this.beforeKeyringOnlyPut) {
       const hook = this.beforeKeyringOnlyPut;
       this.beforeKeyringOnlyPut = undefined;
-      hook(cardHash);
+      hook(walletId);
     }
     const { challenge, signature, new_encrypted_keyring_blob: blob, expected_keyring_id: expected, recovery_id: recoveryId } = body;
     if (typeof challenge !== "string" || typeof signature !== "string" || typeof blob !== "string") return reply(400, { error: "challenge, signature, and new_encrypted_keyring_blob are all required." });
@@ -181,8 +181,8 @@ export class FakeServices {
     if (device !== undefined && (typeof device !== "object" || device === null || typeof device.webauthn_credential_id !== "string" || typeof device.device_wrapper !== "string")) {
       return reply(400, { error: "device must be an object." });
     }
-    const acct = this.accounts.get(cardHash);
-    if (!acct) return reply(404, { error: "No account found for this card_hash." });
+    const acct = this.accounts.get(walletId);
+    if (!acct) return reply(404, { error: "No account found for this wallet_id." });
     if (!rotate) {
       // A session of an active device of this card (requireDeviceSession); with a `device`, that device's own session.
       const session = this.activeSession(acct, headers);
@@ -192,16 +192,16 @@ export class FakeServices {
     // Signed action: the challenge is consumed even when the signature is bad.
     const issuedFor = this.challenges.get(challenge);
     this.challenges.delete(challenge);
-    if (issuedFor !== cardHash) return reply(401, { error: "unknown or used challenge" });
+    if (issuedFor !== walletId) return reply(401, { error: "unknown or used challenge" });
     const { challenge: _c, signature: _s, ...payload } = body;
     void _c;
     void _s;
     const message = canonicalize({ purpose: "keyring-update", challenge, payload });
-    if (!mlDsa44Verify(acct.primaryPublicKey, message, base64UrlToBytes(signature))) return reply(401, { error: "signature" });
+    if (!mlDsa44Verify(acct.accountPublicKey, message, base64UrlToBytes(signature))) return reply(401, { error: "signature" });
     if (acct.keyringId !== expected) return reply(409, { error: "stale_keyring: expected_keyring_id is not the current keyring_id; another update replaced it." });
     if (rotate) {
       const rec = this.recoveries.get(recoveryId as string);
-      if (rec && rec.cardHash === cardHash) {
+      if (rec && rec.walletId === walletId) {
         // Review 4 (part 1): a recovery approved early adds its device; it never rotates.
         if (rec.approvedEarly) return reply(403, { error: `${RECOVERY_APPROVED_EARLY}: this recovery was approved early from an existing device, so it adds its device and cannot rotate service_secret.` });
         // Review 2 (H1): only the device that started the recovery can complete it.
@@ -211,7 +211,7 @@ export class FakeServices {
           return reply(403, { error: "This recovery was started by another device: only the device that started it can complete it." });
         }
       }
-      if (!rec || rec.cardHash !== cardHash || rec.status !== "released" || this.spentRecoveries.has(rec.id)) {
+      if (!rec || rec.walletId !== walletId || rec.status !== "released" || this.spentRecoveries.has(rec.id)) {
         return reply(403, { error: "recovery_id does not name a released, unused recovery of this account." });
       }
       this.spentRecoveries.add(rec.id);
@@ -224,7 +224,7 @@ export class FakeServices {
       acct.deviceCredentialId = device.webauthn_credential_id;
       acct.devicePublicKey = rec.recoveringPublicKey ?? undefined;
       acct.deviceWrapper = device.device_wrapper;
-      for (const [token, s] of this.sessions) if (s.cardHash === cardHash) this.sessions.delete(token);
+      for (const [token, s] of this.sessions) if (s.walletId === walletId) this.sessions.delete(token);
     } else if (device) {
       // Its own session (checked above): the device installs its own wrapper.
       acct.deviceWrapper = device.device_wrapper;
@@ -233,13 +233,13 @@ export class FakeServices {
     // A recovery's rotation returns a session for the recovering device (issued after the cutoff), which installs its
     // wrapper with it.
     let session: { session_token: string } | Record<string, never> = {};
-    if (rotate) session = { session_token: this.issueSession(acct.cardHash, acct.deviceCredentialId ?? null) };
+    if (rotate) session = { session_token: this.issueSession(acct.walletId, acct.deviceCredentialId ?? null) };
     return reply(200, { service_secret: acct.serviceSecret, keyring_id: acct.keyringId, ...session });
   }
 
-  private issueSession(cardHash: string, credentialId: string | null): string {
+  private issueSession(walletId: string, credentialId: string | null): string {
     const token = `session-${++counter}`;
-    this.sessions.set(token, { cardHash, credentialId });
+    this.sessions.set(token, { walletId, credentialId });
     return token;
   }
 
@@ -247,37 +247,38 @@ export class FakeServices {
   private activeSession(acct: FakeAccount, headers: Record<string, string>): FakeSession | null {
     const token = (headers.authorization ?? "").replace(/^Bearer /, "");
     const s = this.sessions.get(token);
-    if (!s || s.cardHash !== acct.cardHash || s.credentialId === null || s.credentialId !== acct.deviceCredentialId) return null;
+    if (!s || s.walletId !== acct.walletId || s.credentialId === null || s.credentialId !== acct.deviceCredentialId) return null;
     return s;
   }
 
   /** Tests only: the session tokens the fake has issued for this card and not invalidated. */
-  sessionTokensFor(cardHash: string): string[] {
-    return [...this.sessions].filter(([, s]) => s.cardHash === cardHash).map(([t]) => t);
+  sessionTokensFor(walletId: string): string[] {
+    return [...this.sessions].filter(([, s]) => s.walletId === walletId).map(([t]) => t);
   }
 
   walletService(method: string, path: string, body: Json, headers: Record<string, string>): Reply {
     this.calls.push(`ws ${method} ${path.replace(/[0-9a-f]{64}|[0-9a-f]{8}-[0-9a-f-]{27}/g, ":id")}`);
     if (method === "POST" && path === "/accounts/challenge") return reply(200, { challenge: bytesToBase64Url(testBytes("ch")), expires_at: "2099-01-01T00:00:00.000Z" });
     if (method === "POST" && path === "/accounts") {
-      const cardHash = body.card_hash as string;
+      const walletId = body.wallet_id as string;
       const blob = body.encrypted_keyring_blob as string;
       const keyringId = keccak256(base64UrlToBytes(blob));
-      const primaryPublicKey = base64UrlToBytes(body.primary_pubkey as string);
-      if (keccak256(primaryPublicKey) !== cardHash) return reply(400, { error: "card_hash" });
-      const ok = mlDsa44Verify(primaryPublicKey, base64UrlToBytes(body.challenge as string), base64UrlToBytes(body.signature as string));
+      const accountPublicKey = base64UrlToBytes(body.account_pubkey as string);
+      // The wallet id is random (not derived from the account key): only its form is checked.
+      if (!/^[0-9a-f]{64}$/.test(walletId)) return reply(400, { error: "wallet_id" });
+      const ok = mlDsa44Verify(accountPublicKey, base64UrlToBytes(body.challenge as string), base64UrlToBytes(body.signature as string));
       if (!ok) return reply(401, { error: "signature" });
       const serviceSecret = bytesToBase64Url(testBytes("ss"));
       if (typeof body.webauthn_credential_id !== "string") return reply(400, { error: "webauthn_credential_id is required." });
       this.keyrings.set(keyringId, blob);
-      this.accounts.set(cardHash, { cardHash, primaryPublicKey, serviceSecret, keyringId, deviceCredentialId: body.webauthn_credential_id, backups: [], backupBlobs: new Map() });
+      this.accounts.set(walletId, { walletId, accountPublicKey, serviceSecret, keyringId, deviceCredentialId: body.webauthn_credential_id, backups: [], backupBlobs: new Map() });
       // The setup session is bound to the device the account was created with.
-      const token = this.issueSession(cardHash, body.webauthn_credential_id);
+      const token = this.issueSession(walletId, body.webauthn_credential_id);
       return reply(200, { service_secret: serviceSecret, account_id: "acct", keyring_id: keyringId, session_token: token, expires_at: "2099-01-01T00:00:00.000Z" });
     }
     let m = /^\/accounts\/([0-9a-f]+)\/keyring\/challenge$/.exec(path);
     if (method === "POST" && m) {
-      if (!this.accounts.has(m[1] as string)) return reply(404, { error: "No account found for this card_hash." });
+      if (!this.accounts.has(m[1] as string)) return reply(404, { error: "No account found for this wallet_id." });
       const challenge = bytesToBase64Url(testBytes("kc"));
       this.challenges.set(challenge, m[1] as string);
       return reply(200, { challenge, expires_at: "2099-01-01T00:00:00.000Z" });
@@ -297,14 +298,14 @@ export class FakeServices {
       return reply(200, { backup_id: id, status: "active" });
     }
     if (method === "POST" && path === "/auth/passkey/challenge") {
-      const acct = this.accounts.get(body.card_hash as string);
+      const acct = this.accounts.get(body.wallet_id as string);
       if (!acct || acct.deviceCredentialId !== body.credential_id) return reply(404, { error: "no device" });
       return reply(200, { challenge: bytesToBase64Url(testBytes("ac")), credential_id: acct.deviceCredentialId });
     }
     if (method === "POST" && path === "/auth/passkey/login") {
-      const acct = this.accounts.get(body.card_hash as string);
+      const acct = this.accounts.get(body.wallet_id as string);
       if (!acct || !acct.deviceCredentialId) return reply(404, { error: "no account" });
-      const token = this.issueSession(acct.cardHash, acct.deviceCredentialId);
+      const token = this.issueSession(acct.walletId, acct.deviceCredentialId);
       return reply(200, { session_token: token, expires_at: "2099-01-01T00:00:00.000Z" });
     }
     m = /^\/accounts\/([0-9a-f]+)\/service-secret$/.exec(path);
@@ -320,7 +321,7 @@ export class FakeServices {
       if (rec.status !== "pending") return reply(410, { error: "closed" });
       const challenge = base64UrlToBytes(body.challenge as string);
       if (utf8Decode(challenge) !== rec.id) return reply(400, { error: "challenge" });
-      const signed = [...this.accounts.values()].some((a) => mlDsa44Verify(a.primaryPublicKey, challenge, base64UrlToBytes(body.signature as string)));
+      const signed = [...this.accounts.values()].some((a) => mlDsa44Verify(a.accountPublicKey, challenge, base64UrlToBytes(body.signature as string)));
       if (!signed) return reply(401, { error: "signature" });
       rec.status = "cancelled";
       return reply(200, { cancelled: true });
@@ -331,7 +332,7 @@ export class FakeServices {
       if (!rec) return reply(404, { error: "no recovery" });
       if (rec.status === "cancelled") return reply(410, { error: "cancelled" });
       if (rec.releaseIn > 0) return reply(425, { retry_after: rec.releaseIn }, { "retry-after": String(rec.releaseIn) });
-      const acct = this.accounts.get(rec.cardHash);
+      const acct = this.accounts.get(rec.walletId);
       const backup = acct?.backupBlobs.get(rec.backupId);
       if (!acct || !backup) return reply(404, { error: "no backup" });
       rec.status = "released";
@@ -353,7 +354,7 @@ export class FakeServices {
       const id = uuid();
       this.recoveries.set(id, {
         id,
-        cardHash: m[1] as string,
+        walletId: m[1] as string,
         backupId: String(body.backup_id),
         status: "pending",
         releaseIn: 72 * 3600,

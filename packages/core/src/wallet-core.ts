@@ -528,8 +528,8 @@ export type FinishRecoveryResult =
        */
       readonly cardsSinceBackup: "restored" | "none" | "lost";
       /**
-       * Prompt the holder to move the card to a new primary key (card_migration.md): the recovery replaced a device that
-       * may have been lost or stolen with the primary key on it. True after a full (72 h) recovery.
+       * Prompt the holder to move their cards to new keys (card_migration.md): the recovery replaced a device that may
+       * have been lost or stolen with the card keys on it. True after a full (72 h) recovery.
        */
       readonly cardMigrationRecommended: boolean;
     }
@@ -678,7 +678,8 @@ export interface WalletCore {
    * SDK under it: `wallet-sdk.acceptOpenOfferForNewWallet` or `acceptOpenOfferForExistingWallet`
    * (which call `setupWallet` / `reviewOpenOffer` / `acceptOpenOfferAndCountersign` / `submitOpenOfferClaim`),
    * `wallet-sdk.registrationField` for the router URL.
-   * CUSTODY: generates the primary key (new wallet), writes the keyring, persists before sign. Written in step 2.4.
+   * CUSTODY: for a new wallet, generates the wallet id and account key (not a card; setup makes no card), writes the
+   * keyring, and persists the card key before signing. Written in step 2.4.
    * Needs: `setupWallet` without a required notification channel (the hero flow collects no email or phone).
    */
   acceptInvite(
@@ -728,7 +729,8 @@ export interface WalletCore {
    * device sub-card, and returns how to hand it to the site.
    * Screens: L1 (Log in), L2 (Use this card), L4.
    * SDK under it: `wallet-sdk.buildLoginResponse`, `formPostFields`; `sendLoginMessage` and `handleAuthConfirmation` for the QR path.
-   * CUSTODY: passkey assertion plus sub-card signing; the primary key is never touched. Written in step 2.4.
+   * CUSTODY: passkey assertion plus signing with this device's sub-card for the chosen card (made on its first use);
+   * the card key itself is never touched. Written in step 2.4.
    * Needs: nothing in the SDK ties the sub-card signature to a fresh passkey assertion; the core asserts, then signs.
    */
   approveLogin(requestId: LoginRequestId, options: ApproveLoginOptions): Promise<ApproveLoginResult>;
@@ -791,9 +793,8 @@ export interface WalletCore {
   /**
    * Cancels a recovery someone else started ("This wasn't me, cancel it").
    * Screens: S2A.
-   * SDK under it: `wallet-sdk.cancelRecovery`.
-   * CUSTODY: that function takes the primary secret key as an argument. Written in step 2.4.
-   * Needs: a scoped version that derives, uses and clears the key inside the SDK call.
+   * SDK under it: `wallet-sdk.cancelRecoveryFromDevice`.
+   * CUSTODY: the account key signs the cancel inside `cancelRecoveryFromDevice`, which unlocks and wipes it there.
    */
   cancelRecovery(recoveryId: RecoveryId): Promise<CancelRecoveryResult>;
 
@@ -804,9 +805,8 @@ export interface WalletCore {
    * Starts getting cards back on this device.
    * Screens: S2X (the three choices), C0 ("I already have cards"), J4 ("I already have cards").
    * SDK under it: `wallet-sdk.initiateRecovery`, `releaseRecoveryKey`, `fetchKeyringBlob`, `recoverWallet`.
-   * CUSTODY: restores the primary key into a new keyring on this device. Written in step 2.4.
-   * Needs: a way to find the account's `cardHash` and `backupId` on a fresh device from a passkey, key or paper
-   * (`initiateRecovery` requires both and nothing stores them off-device).
+   * CUSTODY: restores the account key and the card keys into a new keyring on this device. Written in step 2.4.
+   * The wallet id and backup id come from the synced passkey's user handle (or the paper sheet's QR).
    */
   beginRecovery(method: RecoveryMethod): Promise<BeginRecoveryResult>;
 
