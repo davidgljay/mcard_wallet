@@ -5,7 +5,7 @@ import { isSanitizedReport, sanitizeError, type SanitizedReport } from "./saniti
 /** Values that must never appear anywhere in what leaves the device. */
 const PLANTED = {
   cardHash: "0x9f2c1a7be4d05e6c3b8a1f0d2e4c6a8b0d1e3f5a7c9b1d3e5f708192a3b4c5d6",
-  primaryKeyHex: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+  accountKeyHex: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
   seedWords: "abandon ability able about above absent absorb abstract",
   decryptionKey: "DECRYPTION-KEY-VALUE-7788",
   passkeyId: "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
@@ -25,7 +25,7 @@ function expectClean(out: unknown) {
 }
 
 const dirty = `
-${PLANTED.cardHash} ${PLANTED.primaryKeyHex} ${PLANTED.seedWords} decryption_key=${PLANTED.decryptionKey}
+${PLANTED.cardHash} ${PLANTED.accountKeyHex} ${PLANTED.seedWords} decryption_key=${PLANTED.decryptionKey}
 passkey ${PLANTED.passkeyId} ${PLANTED.requestUri}?token=${PLANTED.token} ${PLANTED.email} ${PLANTED.holderName}`;
 
 function makeError(): Error {
@@ -35,7 +35,7 @@ function makeError(): Error {
     `    at decryptCard (https://my.membershipcard.io/_expo/static/js/web/entry-fdd952c65ee9929d76b71e48b31641c6.js?token=${PLANTED.token}#${PLANTED.passkeyId}:1204:33)\n` +
     `    at Object.run (https://my.membershipcard.io:8443/_expo/static/js/web/index-ef5023ec8fcffb33ddb5d57718885046.js:88:5)\n` +
     `    at async https://my.membershipcard.io/login/${PLANTED.cardHash}/app.js:7:1`;
-  (e as unknown as Record<string, unknown>).cause = { key: PLANTED.primaryKeyHex };
+  (e as unknown as Record<string, unknown>).cause = { key: PLANTED.accountKeyHex };
   (e as unknown as Record<string, unknown>).extra = { decryption_key: PLANTED.decryptionKey };
   return e;
 }
@@ -62,7 +62,7 @@ describe("sanitizeError", () => {
       user: { id: PLANTED.passkeyId, email: PLANTED.email, username: PLANTED.holderName },
       request: { url: `${PLANTED.requestUri}?token=${PLANTED.token}`, headers: { Authorization: `Bearer ${PLANTED.token}` }, cookies: PLANTED.token },
       breadcrumbs: [{ message: `opened ${PLANTED.cardHash}`, data: { url: `https://x.example/#request_uri=${PLANTED.requestUri}` } }],
-      extra: { decryption_key: PLANTED.decryptionKey, seed: PLANTED.seedWords, primaryKey: PLANTED.primaryKeyHex },
+      extra: { decryption_key: PLANTED.decryptionKey, seed: PLANTED.seedWords, accountKey: PLANTED.accountKeyHex },
       contexts: { device: { name: PLANTED.holderName } },
       tags: { card: PLANTED.cardHash },
       fingerprint: [PLANTED.cardHash],
@@ -73,7 +73,7 @@ describe("sanitizeError", () => {
           {
             type: "RangeError",
             value: dirty,
-            mechanism: { data: { key: PLANTED.primaryKeyHex } },
+            mechanism: { data: { key: PLANTED.accountKeyHex } },
             stacktrace: {
               frames: [
                 { filename: `https://my.membershipcard.io/_expo/static/js/web/entry-aaaa.js?x=${PLANTED.token}`, lineno: 5, colno: 9, function: `decrypt_${PLANTED.cardHash}`, vars: { decryptionKey: PLANTED.decryptionKey }, context_line: PLANTED.seedWords, pre_context: [PLANTED.seedWords], post_context: [PLANTED.seedWords] },
@@ -198,7 +198,7 @@ describe("createErrorReporter", () => {
 
   it("beforeSend returns the sanitised report for a vendor SDK to forward", () => {
     const r = createErrorReporter();
-    const out = r.beforeSend({ message: dirty, extra: { k: PLANTED.primaryKeyHex }, exception: { values: [{ type: "TypeError", value: dirty }] } });
+    const out = r.beforeSend({ message: dirty, extra: { k: PLANTED.accountKeyHex }, exception: { values: [{ type: "TypeError", value: dirty }] } });
     expect(out).toEqual({ type: "TypeError", frames: [] });
   });
 

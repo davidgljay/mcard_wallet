@@ -7,7 +7,7 @@ import { withKeyAudit } from "./keyAudit";
 
 describe("assertNoKeyMaterial catches planted leaks", () => {
   it("bytes", () => {
-    expect(() => assertNoKeyMaterial({ primaryKey: new Uint8Array(32) })).toThrow(/primaryKey/);
+    expect(() => assertNoKeyMaterial({ accountKey: new Uint8Array(32) })).toThrow(/accountKey/);
     expect(() => assertNoKeyMaterial({ a: { b: [new Uint8Array(4).buffer] } })).toThrow(/binary/);
     expect(() => assertNoKeyMaterial({ a: Array.from({ length: 32 }, (_, i) => i) })).toThrow(/byte/);
   });
@@ -28,7 +28,7 @@ describe("assertNoKeyMaterial catches planted leaks", () => {
     const real = new MockCore({ latencyMs: 0 });
     const bad = new Proxy(real, {
       get(t, p, r) {
-        if (p === "listCards") return async () => ({ primaryKey: new Uint8Array(32) });
+        if (p === "listCards") return async () => ({ accountKey: new Uint8Array(32) });
         if (p === "watchCards") return (l: (v: unknown) => void) => (l([{ id: "0x1", sessionToken: "x" }]), () => undefined);
         const v = Reflect.get(t, p, r) as unknown;
         return typeof v === "function" ? (v as (...a: unknown[]) => unknown).bind(t) : v;
@@ -38,8 +38,8 @@ describe("assertNoKeyMaterial catches planted leaks", () => {
     await expect(audit.core.listCards()).rejects.toThrow();
     expect(audit.violations.length).toBe(1);
     expect(() => audit.core.watchCards(() => undefined)).toThrow();
-    const store = createAppStore({ ...real, getStartupState: () => real.getStartupState(), watchCards: (l: (v: never) => void) => (l([{ id: "0x1", primaryKey: new Uint8Array(32) }] as never), () => undefined), watchBackupStatus: (l: never) => real.watchBackupStatus(l), watchRecovery: (l: never) => real.watchRecovery(l) } as unknown as WalletCore);
+    const store = createAppStore({ ...real, getStartupState: () => real.getStartupState(), watchCards: (l: (v: never) => void) => (l([{ id: "0x1", accountKey: new Uint8Array(32) }] as never), () => undefined), watchBackupStatus: (l: never) => real.watchBackupStatus(l), watchRecovery: (l: never) => real.watchRecovery(l) } as unknown as WalletCore);
     await store.start();
-    expect(() => assertNoKeyMaterial(store.getState(), "appState")).toThrow(/primaryKey/);
+    expect(() => assertNoKeyMaterial(store.getState(), "appState")).toThrow(/accountKey/);
   });
 });

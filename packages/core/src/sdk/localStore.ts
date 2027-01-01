@@ -26,9 +26,10 @@ export const STORE_KEYS = {
 
 /** This device's wallet, written once setup (or recovery) has finished. */
 export interface WalletRecord {
-  readonly v: 1;
-  /** The holder's primary card address (keccak256 of the primary public key). Public, but never shown or logged. */
-  readonly cardHash: string;
+  /** 2: keyed by wallet id. A version-1 record (keyed by a wallet-level card) reads as no record. */
+  readonly v: 2;
+  /** The wallet's random id on the wallet service (64 lowercase hex digits). Not a card. Public, but never shown or logged. */
+  readonly walletId: string;
   /** Backup ids registered for this wallet (public identifiers). `null` = none known on this device. */
   readonly syncedPasskeyBackupId: string | null;
   readonly yubiKeyBackupId: string | null;
@@ -69,9 +70,9 @@ export interface CardRecord {
  * (the offer, the card's public key and its signature over them; wallet-sdk WalletCreatedClaimFailedError).
  */
 export interface PendingCardRecord {
-  readonly v: 1;
-  /** The wallet this card is being added to. */
-  readonly cardHash: string;
+  readonly v: 2;
+  /** The wallet (its wallet id) this card is being added to. */
+  readonly walletId: string;
   /** The signed open offer (public), kept to review it again and to resume. */
   readonly offer: Record<string, unknown>;
   readonly policyAddress: string;
@@ -99,8 +100,8 @@ export interface UnconfirmedCard {
 
 /** A recovery started on this device (S2X), between `initiateRecovery` and `recoverWallet`. */
 export interface RecoveryRecord {
-  readonly v: 1;
-  readonly cardHash: string;
+  readonly v: 2;
+  readonly walletId: string;
   readonly backupId: string;
   readonly recoveryId: string;
   /** When the 72-hour wait ends. */
@@ -114,8 +115,8 @@ const obj = (v: unknown): Record<string, unknown> | null => (v !== null && typeo
 
 function parseWallet(v: unknown): WalletRecord | null {
   const o = obj(v);
-  if (!o || o.v !== 1 || !isStr(o.cardHash) || !isStrOrNull(o.syncedPasskeyBackupId) || !isStrOrNull(o.yubiKeyBackupId) || !isStr(o.createdAt)) return null;
-  return { v: 1, cardHash: o.cardHash, syncedPasskeyBackupId: o.syncedPasskeyBackupId, yubiKeyBackupId: o.yubiKeyBackupId, createdAt: o.createdAt };
+  if (!o || o.v !== 2 || !isStr(o.walletId) || !isStrOrNull(o.syncedPasskeyBackupId) || !isStrOrNull(o.yubiKeyBackupId) || !isStr(o.createdAt)) return null;
+  return { v: 2, walletId: o.walletId, syncedPasskeyBackupId: o.syncedPasskeyBackupId, yubiKeyBackupId: o.yubiKeyBackupId, createdAt: o.createdAt };
 }
 
 function parseCard(v: unknown): CardRecord | null {
@@ -129,17 +130,17 @@ function parseCard(v: unknown): CardRecord | null {
 
 function parsePendingCard(v: unknown): PendingCardRecord | null {
   const o = obj(v);
-  if (!o || o.v !== 1) return null;
-  const { cardHash, offer, policyAddress, pressAddress, pressBaseUrl, holderName, communityName, typeLabel, hasServices, redirect, claim, startedAt } = o;
-  if (!isStr(cardHash) || !obj(offer) || !isStr(policyAddress) || !isStr(pressAddress) || !isStr(pressBaseUrl) || !isStr(holderName)) return null;
+  if (!o || o.v !== 2) return null;
+  const { walletId, offer, policyAddress, pressAddress, pressBaseUrl, holderName, communityName, typeLabel, hasServices, redirect, claim, startedAt } = o;
+  if (!isStr(walletId) || !obj(offer) || !isStr(policyAddress) || !isStr(pressAddress) || !isStr(pressBaseUrl) || !isStr(holderName)) return null;
   if (!isStr(communityName) || !isStr(typeLabel) || typeof hasServices !== "boolean" || !isStr(startedAt)) return null;
   const r = obj(redirect);
   if (redirect !== null && !(r && isStr(r.url) && isStr(r.host))) return null;
   const c = obj(claim);
   if (claim !== null && !(c && obj(c.submission) && isStr(c.cardPubkey))) return null;
   return {
-    v: 1,
-    cardHash,
+    v: 2,
+    walletId,
     offer: offer as Record<string, unknown>,
     policyAddress,
     pressAddress,
@@ -156,8 +157,8 @@ function parsePendingCard(v: unknown): PendingCardRecord | null {
 
 function parseRecovery(v: unknown): RecoveryRecord | null {
   const o = obj(v);
-  if (!o || o.v !== 1 || !isStr(o.cardHash) || !isStr(o.backupId) || !isStr(o.recoveryId) || !isStr(o.readyAt) || o.method !== "synced_passkey") return null;
-  return { v: 1, cardHash: o.cardHash, backupId: o.backupId, recoveryId: o.recoveryId, readyAt: o.readyAt, method: "synced_passkey" };
+  if (!o || o.v !== 2 || !isStr(o.walletId) || !isStr(o.backupId) || !isStr(o.recoveryId) || !isStr(o.readyAt) || o.method !== "synced_passkey") return null;
+  return { v: 2, walletId: o.walletId, backupId: o.backupId, recoveryId: o.recoveryId, readyAt: o.readyAt, method: "synced_passkey" };
 }
 
 export class LocalStore {
